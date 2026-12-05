@@ -16,3 +16,9 @@ Toutes les exécutions sont en mode batch (nouvelle version qui s'arrête à la 
 - `torch.cuda.is_bf16_supported()` répond `True` sur T4 (émulation) : ne pas s'y fier, tester la capacité de calcul (≥ 8.0) comme le fait ACE-Step.
 - Réseau : Hugging Face à ~308 Mo/s (1,19 Go en 3,9 s), `git clone` GitHub OK, `pip install` OK.
 - Délai de démarrage : ~20 s de file d'attente avant le passage en « running ».
+
+## Worker Cloudflare mesuré en production (2026-12-05)
+
+- **Import d'un fichier de 30 Mo** (WAV synthétique de 170 s, aucun contenu personnel ; supprimé après le test) depuis le conteneur de développement, par le relais Pages : envoi accepté en 3,5 s puis 4,2 s (deux essais). Pas de dépassement du temps CPU du plan gratuit : le Worker transmet le flux au Durable Object `Files` sans le garder en mémoire.
+- **Relecture** : requête `Range` de 1 Mo → 206 avec le bon `content-range` et un contenu identique ; téléchargement complet → 200, 29 988 078 octets identiques au fichier envoyé, en 0,46 s, avec le nom « Test-technique.wav ».
+- **Suppression** : la chanson passe à la corbeille, et son Durable Object est vidé au nettoyage suivant.
