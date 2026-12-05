@@ -61,6 +61,10 @@ def brief(p):
         lines.append(f"Chantée par {VOICE_FR[p['voice']]}.")
     lines.append(f"Durée : {'courte, environ 1 minute' if dur == 'courte' else 'environ 3 minutes'}.")
     lines.append(f"Structure exacte : {STRUCTURES.get(dur, STRUCTURES['standard'])}.")
+    phrases = [x.strip() for x in (p.get("phrases") or []) if x and x.strip()][:6]
+    if phrases:
+        lines.append("Phrases imposées : place chacune de ces phrases MOT POUR MOT dans les paroles, de préférence dans le refrain, "
+                     "et fais rimer les vers autour avec elles :\n" + "\n".join(f"- {x}" for x in phrases))
     avoid = [t for t in (p.get("avoid") or []) if t][:5]
     if avoid:
         lines.append("Propose quelque chose de nouveau, différent de ces versions déjà proposées : " + ", ".join(f"« {t} »" for t in avoid) + ".")
@@ -143,6 +147,9 @@ class AceStepLM:
     def write(self, p, temperature=0.85):
         from acestep.inference import create_sample
         q = styles.query(p.get("description", ""), p.get("style"), p.get("voice"), p.get("duration", "standard"))
+        phrases = [x for x in (p.get("phrases") or []) if x]
+        if phrases:
+            q = (q + " Les paroles doivent contenir mot pour mot : " + " / ".join(phrases))[:1000]
         t = time.time()
         s = create_sample(self.llm, query=q, instrumental=False, vocal_language=p.get("language", "fr"), temperature=temperature)
         dt = round(time.time() - t, 1)
@@ -163,7 +170,7 @@ def write_checked(engine, p, tries=3):
     best = None
     for i in range(tries):
         r, stats = engine.write(p, temperature=max(0.5, 0.8 - 0.15 * i)) if isinstance(engine, Ministral) else engine.write(p)
-        m = analyze(r["lyrics"], p.get("language", "fr"))
+        m = analyze(r["lyrics"], p.get("language", "fr"), p.get("phrases"))
         v = verdict(m, p.get("duration", "standard"), p.get("language", "fr"))
         attempts.append({"metrics": m, "verdict": v, "stats": stats})
         log("Paroles :", engine.name, v, m)

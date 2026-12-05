@@ -27,6 +27,7 @@ const PASSWORD = process.env.DEV_PASSWORD || 'vocalia';
 
 const { default: worker } = await import('../src/worker.js');
 const { Hub } = await import('../src/hub.js');
+const { Files } = await import('../src/files.js');
 const { Engine } = await import('../src/engine.js');
 const { hashPassword } = await import('../src/auth.js');
 
@@ -42,6 +43,7 @@ class MemStorage {
   async list({ prefix = '' } = {}) {
     return new Map([...this.m].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, structuredClone(v)]));
   }
+  async deleteAll() { this.m.clear(); }
   async getAlarm() { return this.alarm; }
   async setAlarm(at) {
     this.alarm = at;
@@ -88,7 +90,17 @@ class FakeKaggle {
       return { ok: true, type, meta: { title: this.n % 2 ? 'Le jardin de nos étés' : 'Une étoile pour toi', lyrics, caption: 'warm french pop, female vocals' } };
     }
     if (type === 'song') return { ok: true, type, outputs: { audio: 'chanson.mp3', size_bytes: 1_200_000 }, meta: { duration_s: 64 }, qa: {} };
-    if (type === 'clip') return { ok: true, type, outputs: { video: 'clip.mp4', poster: 'poster.jpg', size_bytes: 8_000_000 }, meta: { duration_s: 64 }, qa: {} };
+    if (type === 'clip') {
+      const meta = { duration_s: 64 };
+      if (r.job.audio && r.job.audio.kind === 'url') {
+        // Comme le ferait le notebook : télécharge la chanson importée par le lien signé.
+        const res = await fetch(r.job.audio.url);
+        meta.source_bytes = res.ok ? (await res.arrayBuffer()).byteLength : `erreur ${res.status}`;
+        console.log(`[kaggle simulé] chanson importée téléchargée : ${meta.source_bytes} octets`);
+        meta.lyrics_transcribed = '[Verse]\nParoles reconnues (simulation)\nLa la la';
+      }
+      return { ok: true, type, outputs: { video: 'clip.mp4', poster: 'poster.jpg', size_bytes: 8_000_000 }, meta, qa: {} };
+    }
     return { ok: false, error: 'type inconnu' };
   }
   async quota() { return { usedHours: 7.5, totalHours: 30, refreshAt: '2026-12-12T00:00:00Z' }; }
@@ -97,16 +109,29 @@ class FakeKaggle {
 
 const env = {
   ALLOWED_ORIGINS: `http://localhost:${PORT}`,
+  PUBLIC_API_BASE: `http://localhost:${PORT}`,
   SITE_PASSWORD_HASH: await hashPassword(PASSWORD, randomBytes(16)),
   SESSION_SECRET: randomBytes(32).toString('hex'),
   SESSION_VERSION: '1',
   PIPELINE_REF: 'dev',
   MAX_RUNNING: '2',
+  CLIPS_READY: process.env.CLIPS_READY || '1',
 };
 const storage = new MemStorage();
 const hub = new Hub({ storage }, env);
 const clock = { skew: 0 };
-hub.engine = new Engine({ store: hub.engine.store, kaggle: new FakeKaggle(clock), env, now: () => Date.now() + clock.skew });
+// Fichiers importés : un objet « Files » en mémoire par fichier.
+const filesById = new Map();
+env.FILES = {
+  idFromName: (id) => id,
+  get: (id) => {
+    if (!filesById.has(id)) filesById.set(id, new Files({ storage: new MemStorage() }, env));
+    const inst = filesById.get(id);
+    return { fetch: (u, init = {}) => inst.fetch(new Request(u, { ...init, duplex: 'half' })) };
+  },
+};
+const files = { remove: (id) => env.FILES.get(id).fetch('https://files/', { method: 'DELETE' }) };
+hub.engine = new Engine({ store: hub.engine.store, kaggle: new FakeKaggle(clock), files, env, now: () => Date.now() + clock.skew });
 // Le temps simulé avance d'une minute à chaque passage : le délai de grâce du moteur est franchi tout de suite.
 const realTick = hub.engine.tick.bind(hub.engine);
 hub.engine.tick = () => { clock.skew += 61_000; return realTick(); };
@@ -148,7 +173,8 @@ createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   try {
     const m = url.pathname.match(/^\/api\/media\/[a-z0-9]+\/(audio|audio-dl|video|video-dl|poster)$/);
-    if (m) {
+    const imported = m && (await hub.get(url.pathname.split('/')[3]))?.audio?.store === 'files';
+    if (m && !imported) {
       const file = media[m[1].replace('-dl', '')];
       if (!file || !existsSync(file)) { res.writeHead(404); return res.end(); }
       if (m[1].endsWith('-dl')) res.setHeader('content-disposition', 'attachment; filename="vocalia-demo"');
@@ -160,7 +186,7 @@ createServer(async (req, res) => {
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v);
       headers.set('cf-connecting-ip', req.socket.remoteAddress || 'local');
-      const r = await worker.fetch(new Request(url, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined }), env);
+      const r = await worker.fetch(new Request(url, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined, duplex: 'half' }), env);
       res.writeHead(r.status, Object.fromEntries(r.headers));
       return res.end(Buffer.from(await r.arrayBuffer()));
     }

@@ -27,7 +27,8 @@ class DoStore {
 export class Hub extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.engine = new Engine({ store: new DoStore(ctx.storage), kaggle: new Kaggle(env), env });
+    const files = { remove: (id) => env.FILES.get(env.FILES.idFromName(id)).fetch('https://files/', { method: 'DELETE' }) };
+    this.engine = new Engine({ store: new DoStore(ctx.storage), kaggle: new Kaggle(env), files, env });
   }
 
   async wake(delayMs = 2000) {
@@ -81,6 +82,8 @@ export class Hub extends DurableObject {
       chooseLyrics: () => e.chooseLyrics(args.id, args.index),
       generateSong: () => e.generateSong(args.id),
       createClip: () => e.createClip(args.id, args.input || {}),
+      importSong: () => e.importSong(args),
+      renameSong: () => e.renameSong(args.id, args.title),
       retry: () => e.retry(args.id),
       remove: () => e.remove(args.id),
     }[action] || (() => Promise.reject(new Error('action inconnue'))))();

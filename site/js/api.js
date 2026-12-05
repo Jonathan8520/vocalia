@@ -59,3 +59,27 @@ export async function login(password) {
   session.set(data);
   return data;
 }
+
+// Envoi d'un fichier avec suivi de la progression (fetch ne donne pas l'avancement de l'envoi).
+export function upload(path, file, headers, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', BASE + path);
+    const token = session.get();
+    if (token) xhr.setRequestHeader('authorization', `Bearer ${token}`);
+    for (const [k, v] of Object.entries(headers || {})) if (v) xhr.setRequestHeader(k, v);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+    xhr.onerror = () => reject(new ApiError('L\'envoi a été interrompu. Vérifie ta connexion et réessaie.', 0));
+    xhr.onload = () => {
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch { data = null; }
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
+      if (xhr.status === 401 && data && data.login) {
+        session.clear();
+        window.dispatchEvent(new CustomEvent('vocalia:logout'));
+      }
+      reject(new ApiError((data && data.error) || 'L\'envoi a échoué, réessaie.', xhr.status, data));
+    };
+    xhr.send(file);
+  });
+}

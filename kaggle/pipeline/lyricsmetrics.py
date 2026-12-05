@@ -101,7 +101,17 @@ def rhyme_key(line):
     return m.group(0) if m else w[-2:]
 
 
-def analyze(lyrics, language="fr"):
+def _norm(s):
+    return " ".join(re.findall(r"[a-z0-9]+", _fold(s.lower().replace("’", "'"))))
+
+
+def phrases_found(lyrics, phrases):
+    """Phrases imposées retrouvées dans les paroles (comparaison sans accents ni ponctuation)."""
+    text = _norm(re.sub(r"\[[^\]]*\]", " ", lyrics))
+    return [bool(_norm(p)) and _norm(p) in text for p in phrases or []]
+
+
+def analyze(lyrics, language="fr", phrases=None):
     secs = sections(lyrics)
     lines = [l for _, ls in secs for l in ls]
     syl = [line_syllables(l) for l in lines]
@@ -129,6 +139,7 @@ def analyze(lyrics, language="fr"):
         "chorus_count": len(choruses),
         "french_stopword_ratio": round(fr_ratio, 2),
         "distinct_word_ratio": round(len(set(words)) / max(1, len(words)), 2),
+        "phrases_found": phrases_found(lyrics, phrases),
     }
 
 
@@ -144,4 +155,7 @@ def verdict(m, duration="standard", language="fr"):
         problems.append("trop de vers longs")
     if language == "fr" and m["french_stopword_ratio"] < 0.12:
         problems.append("ne semble pas en français")
+    missing = m.get("phrases_found", []).count(False)
+    if missing:
+        problems.append(f"{missing} phrase(s) demandée(s) absente(s)")
     return {"pass": not problems, "problems": problems}

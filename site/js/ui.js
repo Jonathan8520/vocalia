@@ -125,3 +125,9 @@ export function lyricsHtml(lyrics) {
     return `<span class="tag">${esc((TAGS[key] || tag) + (num ? ` ${num}` : ''))}</span>`;
   });
 }
+
+// Durée estimée d'un clip (même formule que le Worker) : temps fixe + temps par minute de chanson.
+export function clipSeconds(est, durationS) {
+  const minutes = Math.max(0.5, (Number(durationS) || 180) / 60);
+  return Math.round(((est && est['clip:base']) || 1200) + ((est && est['clip:minute']) || 4400) * minutes);
+}

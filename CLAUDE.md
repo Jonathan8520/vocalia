@@ -29,7 +29,8 @@ Parcours utilisateur :
    - Voix : femme, homme, duo.
    - Durée : courte (environ 1 min) ou standard (environ 3 min).
    - Langue : français par défaut.
-   - Case « J'écris mes propres paroles » avec une zone de texte.
+   - Une ou quelques phrases qu'elle aimerait entendre dans la chanson (Vocalia écrit le reste autour, en les gardant mot pour mot).
+   - Case « J'écris mes propres paroles » avec une zone de texte (option secondaire : rares sont ceux qui écrivent tout).
 3. **Paroles proposées** : elle peut les garder, les modifier ou en demander d'autres, puis valider.
 4. **Génération de la chanson** : elle l'écoute sur le site et peut la télécharger.
 5. **Créer le clip** à partir d'une chanson :
@@ -37,7 +38,8 @@ Parcours utilisateur :
    - Style visuel en boutons : réaliste, dessin animé, aquarelle, 3D, rétro, etc.
    - Format : horizontal 16:9 ou vertical 9:16 (pour WhatsApp et les stories).
    - Le clip arrive quelques heures plus tard. Elle le regarde et le télécharge sur le site.
-6. **Mes créations** : liste de toutes ses chansons et clips, statut des générations en cours avec une estimation de temps honnête.
+6. **Importer sa propre musique** (MP3, M4A, WAV, OGG ; 30 Mo et 8 minutes au plus) pour en faire un clip, avec les mêmes options que l'étape 5. Les paroles sont reconnues par Whisper pendant le clip.
+7. **Mes créations** : liste de toutes ses chansons et clips, statut des générations en cours avec une estimation de temps honnête.
 
 ---
 

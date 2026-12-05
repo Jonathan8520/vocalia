@@ -257,6 +257,7 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--c
   border-radius: 50%; background: var(--cream);
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+.vinyl.still { animation-duration: 14s; }
 .eta { font: 600 2.6rem/1 var(--display); font-variation-settings: "opsz" 144; letter-spacing: -0.02em; margin: 0 0 6px; }
 .progress { width: 100%; height: 10px; border-radius: 99px; background: var(--rose); overflow: hidden; margin: 18px 0 8px; }
 .progress span { display: block; height: 100%; border-radius: inherit; background: var(--grad); transition: width 1s ease; }
@@ -372,3 +373,23 @@ video.clip { width: 100%; border-radius: var(--r); background: #000; box-shadow:
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition: none !important; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* Carte « Tu as déjà une chanson ? » et zone d'envoi de fichier */
+.import-card {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 14px; margin-top: 26px; padding: 16px 18px;
+  border-radius: var(--r); background: var(--paper); box-shadow: var(--shadow); color: var(--plum); text-decoration: none;
+}
+.import-card > svg:first-child { width: 42px; height: 42px; padding: 9px; border-radius: 14px; background: var(--rose); color: var(--coral); }
+.import-card b { display: block; font: 600 1.15rem/1.2 var(--display); }
+.import-card small { color: var(--muted); font-size: 0.95rem; }
+.import-card .go { width: 20px; height: 20px; color: var(--muted); transform: rotate(180deg); }
+.dropzone {
+  display: grid; justify-items: center; gap: 6px; padding: 30px 18px; text-align: center; cursor: pointer;
+  border: 2px dashed var(--rose-2); border-radius: var(--r); background: var(--paper); transition: border-color 0.2s, background 0.2s;
+}
+.dropzone:hover, .dropzone:focus-within { border-color: var(--coral); }
+.dropzone .dz-icon { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 50%; background: var(--grad); color: var(--plum); margin-bottom: 6px; }
+.dropzone .dz-icon svg { width: 30px; height: 30px; }
+.dropzone b { font: 600 1.25rem/1.2 var(--display); word-break: break-word; }
+.dropzone small { color: var(--muted); }
+.dropzone.done { border-style: solid; border-color: var(--sage-ink); background: var(--sage); }

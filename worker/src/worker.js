@@ -1,11 +1,14 @@
 // Point d'entrée du Worker Vocalia : API JSON pour le site, relais des médias, Cron Trigger.
 import { bearer, checkMedia, checkToken, issueToken, signMedia, verifyPassword } from './auth.js';
 import { Kaggle } from './kaggle.js';
-import { json } from './util.js';
+import { IMPORT_MAX_BYTES, IMPORT_TYPES } from './engine.js';
+import { json, newId } from './util.js';
 
 export { Hub } from './hub.js';
+export { Files } from './files.js';
 
 const hubOf = (env) => env.HUB.get(env.HUB.idFromName('vocalia'));
+const filesOf = (env, id) => env.FILES.get(env.FILES.idFromName(id));
 
 function corsHeaders(request, env) {
   const origin = request.headers.get('origin') || '';
@@ -14,7 +17,7 @@ function corsHeaders(request, env) {
   return {
     'access-control-allow-origin': origin,
     'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'access-control-allow-headers': 'authorization, content-type, range',
+    'access-control-allow-headers': 'authorization, content-type, range, x-title, x-duration, x-file-name',
     'access-control-expose-headers': 'content-length, content-range, accept-ranges',
     'access-control-max-age': '86400',
     vary: 'origin',
@@ -72,6 +75,17 @@ async function media(request, env, id, kind, params) {
   const c = await hubOf(env).get(id);
   const item = c && c[spec.field];
   if (!item) return json({ error: 'Fichier introuvable' }, 404);
+  if (item.store === 'files') {
+    const up = await filesOf(env, c.id).fetch('https://files/get', { headers: { range: request.headers.get('range') || '', 'x-type': item.mime || spec.type } });
+    const h = new Headers(up.headers);
+    h.set('cache-control', 'private, max-age=3600');
+    if (spec.download) {
+      const ext = (item.file.match(/\.([a-z0-9]{2,4})$/i) || [null, spec.ext])[1].toLowerCase();
+      const name = fileName(c.title, ext);
+      h.set('content-disposition', `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    }
+    return new Response(up.body, { status: up.status, headers: h });
+  }
   const file = spec.poster ? item.poster : item.file;
   if (!file) return json({ error: 'Fichier introuvable' }, 404);
   const key = `${c.kernel}|${item.version}|${file}`;
@@ -105,6 +119,26 @@ async function media(request, env, id, kind, params) {
   return new Response(up.body, { status: up.status, headers: h });
 }
 
+// Import d'une chanson (MP3...) : le corps de la requête est transmis tel quel, en flux, au Durable Object « Files ».
+async function importSong(request, env, hub, base) {
+  const type = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  const len = parseInt(request.headers.get('content-length') || '0', 10);
+  if (!IMPORT_TYPES.includes(type)) return json({ error: 'Ce fichier n\'est pas un son reconnu. Choisis un fichier MP3.' }, 415);
+  if (len > IMPORT_MAX_BYTES) return json({ error: 'Le fichier est trop gros (30 Mo au plus).' }, 413);
+  if (!request.body) return json({ error: 'Fichier vide' }, 400);
+  const dec = (h) => { try { return decodeURIComponent(request.headers.get(h) || ''); } catch { return ''; } };
+  const id = newId();
+  const put = await filesOf(env, id).fetch('https://files/put', { method: 'PUT', body: request.body, headers: { 'x-max-bytes': String(IMPORT_MAX_BYTES) } });
+  const stored = await put.json().catch(() => ({ ok: false }));
+  if (!stored.ok) return json({ error: put.status === 413 ? 'Le fichier est trop gros (30 Mo au plus).' : 'L\'envoi du fichier a échoué, réessaie.' }, put.status === 413 ? 413 : 400);
+  const res = await hub.act('importSong', { id, title: dec('x-title'), fileName: dec('x-file-name'), mime: type, sizeBytes: stored.size, durationS: parseFloat(request.headers.get('x-duration') || '0') || null });
+  if (res && res.__error) {
+    await filesOf(env, id).fetch('https://files/', { method: 'DELETE' });
+    return json({ error: res.__error }, res.status || 400);
+  }
+  return json(await withMedia(env, base, res));
+}
+
 async function route(request, env) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '');
@@ -135,6 +169,8 @@ async function route(request, env) {
     return json(st);
   }
 
+  if (path === '/api/imports' && method === 'POST') return importSong(request, env, hub, base);
+
   let action = null;
   let args = {};
   const body = method === 'POST' || method === 'PUT' ? await readJson(request) : {};
@@ -147,6 +183,7 @@ async function route(request, env) {
   else if ((r = path.match(/^\/api\/songs\/([a-z0-9]+)\/generate$/)) && method === 'POST') [action, args] = ['generateSong', { id: r[1] }];
   else if ((r = path.match(/^\/api\/songs\/([a-z0-9]+)\/clips$/)) && method === 'POST') [action, args] = ['createClip', { id: r[1], input: body }];
   else if ((r = path.match(/^\/api\/creations\/([a-z0-9]+)\/retry$/)) && method === 'POST') [action, args] = ['retry', { id: r[1] }];
+  else if ((r = path.match(/^\/api\/songs\/([a-z0-9]+)\/title$/)) && method === 'PUT') [action, args] = ['renameSong', { id: r[1], title: body.title }];
   else if ((r = path.match(/^\/api\/creations\/([a-z0-9]+)$/)) && method === 'DELETE') [action, args] = ['remove', { id: r[1] }];
   if (!action) return json({ error: 'Introuvable' }, 404);
   const res = await hub.act(action, args);
