@@ -40,3 +40,7 @@ __pycache__/
 
 # Réglages Claude Code personnels
 .claude/settings.local.json
+
+# Sorties locales des outils
+out/
+kaggle/**/out/
