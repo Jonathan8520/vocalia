@@ -1,0 +1,42 @@
+# Secrets
+.env
+.env.*
+!.env.example
+kaggle.json
+.dev.vars
+*.pem
+*.key
+
+# Médias générés et contenus personnels (ne jamais committer)
+outputs/
+generated/
+*.mp3
+*.wav
+*.flac
+*.ogg
+*.m4a
+*.mp4
+*.webm
+*.mov
+
+# Poids de modèles
+models/
+checkpoints/
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+*.pth
+*.bin
+
+# Outils
+node_modules/
+.wrangler/
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+.DS_Store
+
+# Réglages Claude Code personnels
+.claude/settings.local.json

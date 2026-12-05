@@ -1,0 +1,30 @@
+#!/bin/sh
+# Garde-fou : commits au nom de Jonathan uniquement, sans aucune ligne d'attribution IA.
+
+MSG_FILE="$1"
+EXPECTED_EMAIL="103694268+Jonathan8520@users.noreply.github.com"
+
+author_email=$(git var GIT_AUTHOR_IDENT | sed -n 's/.*<\(.*\)>.*/\1/p')
+committer_email=$(git var GIT_COMMITTER_IDENT | sed -n 's/.*<\(.*\)>.*/\1/p')
+
+if [ "$author_email" != "$EXPECTED_EMAIL" ] || [ "$committer_email" != "$EXPECTED_EMAIL" ]; then
+  echo "commit-msg : commit refusé, identité inattendue (auteur $author_email, committer $committer_email)." >&2
+  echo "Lance 'bash scripts/setup-git.sh' et vérifie qu'aucune variable GIT_AUTHOR_* ou GIT_COMMITTER_* n'est définie." >&2
+  exit 1
+fi
+
+# Retire les lignes d'attribution (Co-Authored-By, Claude-Session, liens de session, "Generated with Claude Code").
+tmp="$MSG_FILE.vocalia.tmp"
+grep -v -i -E '^[[:space:]]*(co-authored-by|claude-session)[[:space:]]*:' "$MSG_FILE" \
+  | grep -v -i -E 'claude\.ai/code/session_|generated with .*claude' \
+  | awk '{ lines[NR] = $0 } END { n = NR; while (n > 0 && lines[n] ~ /^[[:space:]]*$/) n--; for (i = 1; i <= n; i++) print lines[i] }' \
+  > "$tmp"
+
+if ! grep -q -v -E '^[[:space:]]*(#.*)?$' "$tmp"; then
+  rm -f "$tmp"
+  echo "commit-msg : message vide après nettoyage, commit refusé." >&2
+  exit 1
+fi
+
+mv "$tmp" "$MSG_FILE"
+exit 0
