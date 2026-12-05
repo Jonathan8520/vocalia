@@ -10,10 +10,12 @@ export class KaggleError extends Error {
 }
 
 export class Kaggle {
-  constructor(env, fetchImpl = fetch) {
+  constructor(env, fetchImpl = null) {
     this.token = env.KAGGLE_API_TOKEN;
     this.user = env.KAGGLE_USERNAME;
-    this.fetch = fetchImpl;
+    // Jamais `this.fetch = fetch` : le moteur de Cloudflare refuse d'appeler fetch avec un autre `this`
+    // (« Illegal invocation »), ce qui faisait échouer tous les appels à Kaggle en production.
+    this.fetch = fetchImpl || ((...args) => fetch(...args));
   }
 
   async call(service, method, body, { redirect = 'follow' } = {}) {
