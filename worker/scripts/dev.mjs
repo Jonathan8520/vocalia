@@ -1,0 +1,179 @@
+// Prévisualisation locale du site avec le vrai code du Worker et un faux Kaggle (aucun GPU, aucun secret).
+//   cd worker && npm run dev        puis ouvrir http://localhost:8080  (mot de passe : vocalia)
+// Les jobs « se terminent » au bout de DEV_DELAY secondes (8 par défaut) avec des résultats fictifs.
+import { registerHooks } from 'node:module';
+import { createServer } from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { extname, join, normalize, resolve } from 'node:path';
+import { randomBytes } from 'node:crypto';
+
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec === 'cloudflare:workers') {
+      return { url: 'data:text/javascript,export class DurableObject{constructor(ctx,env){this.ctx=ctx;this.env=env;}}', shortCircuit: true };
+    }
+    return next(spec, ctx);
+  },
+});
+
+const ROOT = resolve(import.meta.dirname, '..', '..');
+const SITE = join(ROOT, 'site');
+const PORT = parseInt(process.env.PORT || '8080', 10);
+const DELAY = parseFloat(process.env.DEV_DELAY || '8') * 1000;
+const PASSWORD = process.env.DEV_PASSWORD || 'vocalia';
+
+const { default: worker } = await import('../src/worker.js');
+const { Hub } = await import('../src/hub.js');
+const { Engine } = await import('../src/engine.js');
+const { hashPassword } = await import('../src/auth.js');
+
+// Stockage du Durable Object en mémoire.
+class MemStorage {
+  constructor() {
+    this.m = new Map();
+    this.alarm = null;
+  }
+  async get(k) { return structuredClone(this.m.get(k)); }
+  async put(k, v) { this.m.set(k, structuredClone(v)); }
+  async delete(k) { return this.m.delete(k); }
+  async list({ prefix = '' } = {}) {
+    return new Map([...this.m].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, structuredClone(v)]));
+  }
+  async getAlarm() { return this.alarm; }
+  async setAlarm(at) {
+    this.alarm = at;
+    clearTimeout(this.t);
+    this.t = setTimeout(async () => {
+      this.alarm = null;
+      try { await hub.alarm(); } catch (e) { console.error(e); }
+    }, Math.min(Math.max(0, at - Date.now()), 2000));
+  }
+}
+
+const LYRICS = [
+  "[Couplet]\nDans le jardin de ton enfance\nLes roses chantent ton prénom\nOn a gardé chaque silence\nComme un trésor dans la maison\n\n[Refrain]\nJoyeux anniversaire, toi qui fais briller nos jours\nOn lève nos verres, on t'offre tout notre amour\n\n[Couplet]\nLes vacances au bord de la mer\nTes éclats de rire au soleil\nTu nous apprends à tout refaire\nChaque matin est un réveil\n\n[Refrain]\nJoyeux anniversaire, toi qui fais briller nos jours\nOn lève nos verres, on t'offre tout notre amour",
+  "[Couplet]\nIl était une fois une étoile\nQui dansait sur le toit des maisons\nElle a cousu pour toi une voile\nPour voguer au-delà des saisons\n\n[Refrain]\nC'est ta fête, ton jour, ton heure\nOn chante fort pour ton bonheur\n\n[Pont]\nEt si le temps passe trop vite\nOn gardera cette chanson",
+];
+
+// Faux Kaggle : chaque push « tourne » DELAY ms puis renvoie un résultat plausible.
+class FakeKaggle {
+  constructor(clock) {
+    this.clock = clock;
+    this.runs = new Map();
+    this.n = 0;
+  }
+  async push(req) {
+    const job = JSON.parse(Buffer.from(req.code.match(/b64decode\("([^"]+)"\)/)[1], 'base64').toString('utf8'));
+    const prev = this.runs.get(req.slug);
+    const version = (prev ? prev.version : 0) + 1;
+    this.runs.set(req.slug, { version, job, at: Date.now() });
+    console.log(`[kaggle simulé] ${req.slug} v${version} (${job.type})`);
+    return { version };
+  }
+  async status(slug) {
+    const r = this.runs.get(slug);
+    if (!r) return { status: 'QUEUED' };
+    if (r.job.description && /erreur/i.test(r.job.description)) return { status: 'ERROR', failure: 'erreur simulée' };
+    return { status: Date.now() - r.at > DELAY ? 'COMPLETE' : 'RUNNING' };
+  }
+  async readJson(slug, version) {
+    const r = this.runs.get(slug);
+    if (!r || r.version !== version) return null;
+    const type = r.job.type;
+    if (type === 'lyrics') {
+      const lyrics = LYRICS[this.n++ % LYRICS.length];
+      return { ok: true, type, meta: { title: this.n % 2 ? 'Le jardin de nos étés' : 'Une étoile pour toi', lyrics, caption: 'warm french pop, female vocals' } };
+    }
+    if (type === 'song') return { ok: true, type, outputs: { audio: 'chanson.mp3', size_bytes: 1_200_000 }, meta: { duration_s: 64 }, qa: {} };
+    if (type === 'clip') return { ok: true, type, outputs: { video: 'clip.mp4', poster: 'poster.jpg', size_bytes: 8_000_000 }, meta: { duration_s: 64 }, qa: {} };
+    return { ok: false, error: 'type inconnu' };
+  }
+  async quota() { return { usedHours: 7.5, totalHours: 30, refreshAt: '2026-12-12T00:00:00Z' }; }
+  async remove() {}
+}
+
+const env = {
+  ALLOWED_ORIGINS: `http://localhost:${PORT}`,
+  SITE_PASSWORD_HASH: await hashPassword(PASSWORD, randomBytes(16)),
+  SESSION_SECRET: randomBytes(32).toString('hex'),
+  SESSION_VERSION: '1',
+  PIPELINE_REF: 'dev',
+  MAX_RUNNING: '2',
+};
+const storage = new MemStorage();
+const hub = new Hub({ storage }, env);
+const clock = { skew: 0 };
+hub.engine = new Engine({ store: hub.engine.store, kaggle: new FakeKaggle(clock), env, now: () => Date.now() + clock.skew });
+// Le temps simulé avance d'une minute à chaque passage : le délai de grâce du moteur est franchi tout de suite.
+const realTick = hub.engine.tick.bind(hub.engine);
+hub.engine.tick = () => { clock.skew += 61_000; return realTick(); };
+env.HUB = { idFromName: () => 'vocalia', get: () => hub };
+
+// Médias de démonstration générés par ffmpeg (s'il est installé).
+const media = {};
+const dir = mkdtempSync(join(tmpdir(), 'vocalia-dev-'));
+try {
+  const ff = (args) => execFileSync('ffmpeg', ['-v', 'error', '-y', ...args]);
+  media.audio = join(dir, 'demo.mp3');
+  ff(['-f', 'lavfi', '-i', 'sine=frequency=440:duration=64', '-f', 'lavfi', '-i', 'sine=frequency=554:duration=64', '-filter_complex', 'amix=inputs=2,volume=0.3', media.audio]);
+  media.video = join(dir, 'demo.mp4');
+  ff(['-f', 'lavfi', '-i', 'testsrc2=size=854x480:rate=24:duration=8', '-i', media.audio, '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', media.video]);
+  media.poster = join(dir, 'poster.jpg');
+  ff(['-i', media.video, '-frames:v', '1', media.poster]);
+} catch {
+  console.warn('ffmpeg absent : pas de médias de démonstration.');
+}
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json', '.mp3': 'audio/mpeg', '.mp4': 'video/mp4', '.jpg': 'image/jpeg' };
+
+async function sendFile(res, file, req) {
+  const info = await stat(file);
+  const type = TYPES[extname(file)] || 'application/octet-stream';
+  const range = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
+  const data = await readFile(file);
+  if (range) {
+    const start = range[1] ? +range[1] : 0;
+    const end = range[2] ? Math.min(+range[2], info.size - 1) : info.size - 1;
+    res.writeHead(206, { 'content-type': type, 'content-range': `bytes ${start}-${end}/${info.size}`, 'accept-ranges': 'bytes', 'content-length': end - start + 1 });
+    return res.end(data.subarray(start, end + 1));
+  }
+  res.writeHead(200, { 'content-type': type, 'content-length': info.size, 'accept-ranges': 'bytes', 'cache-control': 'no-store' });
+  res.end(data);
+}
+
+createServer(async (req, res) => {
+  const url = new URL(req.url, `http://localhost:${PORT}`);
+  try {
+    const m = url.pathname.match(/^\/api\/media\/[a-z0-9]+\/(audio|audio-dl|video|video-dl|poster)$/);
+    if (m) {
+      const file = media[m[1].replace('-dl', '')];
+      if (!file || !existsSync(file)) { res.writeHead(404); return res.end(); }
+      if (m[1].endsWith('-dl')) res.setHeader('content-disposition', 'attachment; filename="vocalia-demo"');
+      return sendFile(res, file, req);
+    }
+    if (url.pathname.startsWith('/api/')) {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) if (typeof v === 'string') headers.set(k, v);
+      headers.set('cf-connecting-ip', req.socket.remoteAddress || 'local');
+      const r = await worker.fetch(new Request(url, { method: req.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined }), env);
+      res.writeHead(r.status, Object.fromEntries(r.headers));
+      return res.end(Buffer.from(await r.arrayBuffer()));
+    }
+    if (url.pathname === '/config.js') {
+      res.writeHead(200, { 'content-type': TYPES['.js'] });
+      return res.end("window.VOCALIA_CONFIG = { api: '' };");
+    }
+    const file = normalize(join(SITE, url.pathname.endsWith('/') ? `${url.pathname}index.html` : url.pathname));
+    if (!file.startsWith(SITE) || !existsSync(file)) { res.writeHead(404); return res.end('Introuvable'); }
+    return sendFile(res, file, req);
+  } catch (e) {
+    console.error(e);
+    res.writeHead(500);
+    res.end();
+  }
+}).listen(PORT, () => console.log(`Vocalia (simulation) : http://localhost:${PORT}  mot de passe : ${PASSWORD}`));

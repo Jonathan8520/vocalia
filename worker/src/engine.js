@@ -174,7 +174,7 @@ export class Engine {
     await this.enqueue('clip', clip, {
       type: 'clip', id, songId, title: song.title, songDescription: song.request.description, lyrics: song.lyrics,
       caption: song.caption, description: clip.request.description, visualStyle: clip.request.visualStyle,
-      format: clip.request.format, songKernel: song.kernel, songVersion: song.audio.version,
+      format: clip.request.format, duration: song.request.duration, songKernel: song.kernel, songVersion: song.audio.version,
     }, [song.kernel]);
     return this.get(id);
   }
@@ -234,7 +234,7 @@ export class Engine {
     const job = {
       id: newId(12), kind, target: creation.id, status: 'pending', createdAt: this.now(), startedAt: null,
       finishedAt: null, slug: creation.kernel, version: null, params, kernelSources, attempts: 0, lastStatus: null, error: null,
-      variant: params.duration || creation.request?.duration || 'standard',
+      variant: params.duration || creation.duration || creation.request?.duration || 'standard',
     };
     await this.store.put(`j:${job.id}`, job);
     creation.jobId = job.id;
