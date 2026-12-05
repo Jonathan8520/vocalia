@@ -9,3 +9,15 @@ Chaque entrée : ce qui bloque, ce qui a été tenté, ce dont Jonathan a besoin
 - **Constat** : dans l'environnement Claude Code, `KAGGLE_API_TOKEN` authentifie le compte Kaggle de Jonathan, pas celui de sa mère. Je ne l'utilise pas.
 - **Contournement en place** : le token donné dans le message de lancement (compte vide, 30 h de GPU par semaine) est traité comme celui de la mère, passé par `VOCALIA_KAGGLE_TOKEN`.
 - **Action de Jonathan** : confirmer que ce second compte est bien celui de sa mère, puis dans les réglages de l'environnement Claude Code, remplacer `KAGGLE_API_TOKEN` par le token de la mère (ou ajouter `VOCALIA_KAGGLE_TOKEN`), pour les prochaines sessions.
+
+### B2. Conditions d'utilisation de Kaggle à relire (2026-12-05)
+
+- **Constat** : les conditions de Kaggle visent un usage personnel du titulaire du compte, et l'AUP interdit de laisser quelqu'un d'autre se connecter à sa place. Le développement passe par le token de la mère, utilisé par Jonathan (via Claude Code) pour elle.
+- **Fait** : précautions décrites dans D5.
+- **Action de Jonathan** : relire https://www.kaggle.com/terms et https://www.kaggle.com/aup et confirmer que l'usage lui convient ; idéalement que sa mère génère elle-même le token depuis son compte (c'est déjà le cas si c'est elle qui l'a créé).
+
+### B3. Réglages GitHub inaccessibles depuis cet environnement (2026-12-05)
+
+- **Constat** : le proxy de l'environnement refuse les API GitHub de Pages, d'Actions (variables, secrets) et des réglages de sécurité.
+- **Contournement** : le site est publié en poussant la branche `gh-pages` (voir README).
+- **Action de Jonathan** : activer la protection contre le push de secrets (Settings → Advanced Security → Secret Protection → Push protection) ; si le site n'apparaît pas sur https://jonathan8520.github.io/vocalia/, vérifier Settings → Pages → Source = branche `gh-pages`, dossier `/`.

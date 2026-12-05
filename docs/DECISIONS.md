@@ -23,3 +23,16 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
 - **Logo** : un « V » dont la branche droite devient la hampe d'une croche, la tête de note au creux du V. Prune `#2B1838` sur dégradé abricot `#FFB547` → corail `#FF6A55`. Lisible à 16 px (vérifié sur rendu PNG). Écartés : micro (trop générique), V + bouton lecture (banal), V en barres d'égaliseur (illisible en petit), bouche qui chante (ambigu).
 - **Polices** (SIL OFL, hébergées dans `site/fonts/`, sous-ensemble latin en woff2) : Fraunces (titres, axe SOFT à 100 pour un dessin plus rond et chaleureux) et Atkinson Hyperlegible Next (texte courant, conçue pour la lisibilité, utile pour une utilisatrice non technicienne sur téléphone). Pas de Google Fonts au chargement.
 - Les fichiers source sont dans `brand/` ; `python3 brand/build_icons.py` régénère favicon, icônes 192/512, maskable et apple-touch-icon.
+
+## D5. Conditions Kaggle et GitHub Pages : précautions (2026-12-05)
+
+- **Kaggle** : les conditions réservent le service à un usage personnel et non commercial et interdisent le « server farming ». Vocalia reste dans l'esprit : une seule utilisatrice, propriétaire du compte, qui crée ses propres chansons avec des modèles de ML, sans revente. Précautions retenues : jobs en mode batch uniquement, une file d'attente côté Worker (pas de rafales), aucun accès public (mot de passe + limitation des tentatives), interrogation de l'API Kaggle au plus une fois par minute et seulement quand un job tourne.
+- **GitHub Pages** : la page de connexion est servie par Pages, mais le mot de passe part en HTTPS directement vers le Worker ; rien n'est envoyé à Pages. Conforme à l'esprit de la recommandation.
+
+## D6. Choix de modèles après vérification (2026-12-05)
+
+- **Chanson** : ACE-Step 1.5, DiT 2B turbo + LM 1.7B, `vocal_language="fr"`, une T4 en float16. Le DiT XL ne sera essayé que si la qualité déçoit.
+- **Paroles et storyboard** : Ministral 3 8B Instruct (Apache 2.0, français natif), en float16 réparti sur les deux T4 (transformers, `device_map="auto"`) ; à comparer en M2 au LM d'ACE-Step. Écartés : Llama (licence), Qwen3.5 (support T4 incertain), vLLM (réinstallerait torch, gain faible pour quelques centaines de tokens).
+- **Images clés** : FLUX.2 [klein] 4B (Apache 2.0, multi-références pour garder les mêmes personnages), alternative Z-Image Turbo. **FLUX 3 Image Klein écarté** : dépôt soumis à acceptation (il faudrait un compte Hugging Face, or on ne crée aucun compte) et 25 Go de VRAM ou plus.
+- **Animation** : Wan 2.2 I2V A14B en GGUF Q4_K_M + LoRA lightx2v 4 étapes, en reproduisant d'abord la voie éprouvée sur T4 (ComfyUI sans interface + ComfyUI-GGUF). **LongCat-Video-Avatar abandonné** (13,6B paramètres, FlashAttention-2 requis).
+- **Contrôle de l'audio** : Whisper large-v3-turbo (MIT) pour la transcription ; pas de Demucs par défaut (licence des poids floue) : alignement sur le mixage, ou extraction de la voix par ACE-Step lui-même si besoin. Rythme : beat_this (MIT) ou librosa ; pas madmom (modèles NC).

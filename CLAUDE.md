@@ -60,7 +60,7 @@ Parcours utilisateur :
 - **Autonomie.** Jonathan n'est pas là pour répondre. Si tu es bloqué, écris dans `docs/BLOCKERS.md` ce qui bloque, ce que tu as tenté et ce dont Jonathan a besoin, puis passe au jalon suivant possible. Ne contourne jamais une règle de la section 2 pour te débloquer.
 - **Décisions** : chaque choix important va dans `docs/DECISIONS.md` (option retenue, alternatives, raison).
 - **Commits fréquents** : un commit après chaque étape logique, push régulier.
-- **Budget GPU.** Le quota Kaggle de la mère est de 30 h de GPU par semaine (vérifié via l'API le 2026-12-05, remis à zéro le samedi à 00:00 UTC). Jonathan a levé le plafond de 12 h le 2026-12-05 : ce compte ne sert qu'à Vocalia, le développement peut utiliser tout le quota de la semaine, sans gaspiller. Journalise chaque exécution (date, durée, GPU, but) dans `docs/RESULTS.md`. Lance toujours les notebooks en mode batch (nouvelle version qui s'arrête à la fin), jamais une session interactive laissée ouverte. Utilise l'accélérateur « GPU T4 x2 », pas le P100 (ACE-Step classe le P100 comme trop ancien, À VÉRIFIER).
+- **Budget GPU.** Le quota Kaggle de la mère est de 30 h de GPU par semaine (vérifié via l'API le 2026-12-05, remis à zéro le samedi à 00:00 UTC). Jonathan a levé le plafond de 12 h le 2026-12-05 : ce compte ne sert qu'à Vocalia, le développement peut utiliser tout le quota de la semaine, sans gaspiller. Journalise chaque exécution (date, durée, GPU, but) dans `docs/RESULTS.md`. Lance toujours les notebooks en mode batch (nouvelle version qui s'arrête à la fin), jamais une session interactive laissée ouverte. Utilise l'accélérateur « GPU T4 x2 » (`machine_shape = "NvidiaTeslaT4"`). Vérifié le 2026-12-05 : le P100 est retiré par Kaggle ; ACE-Step ne le classait pas « trop ancien », il basculait seulement son LM sur PyTorch.
 - **Tu ne peux ni écouter ni regarder.** Mets en place des contrôles automatiques :
   - Audio : durée, silences, niveau sonore, et transcription Whisper de la chanson comparée aux paroles prévues pour vérifier que le français chanté est intelligible.
   - Vidéo : nombre d'images, images noires ou figées, synchronisation avec l'audio.
@@ -91,7 +91,7 @@ Parcours utilisateur :
 - **ACE-Step 1.5** (licence MIT, https://github.com/ace-step/ACE-Step-1.5), exécuté dans Kaggle.
 - Sa doc d'API décrit un mode description (`sample_mode`, `sample_query`) où son modèle de langage génère la description musicale, les paroles et les métadonnées, et un paramètre `vocal_language` (mettre `fr`).
 - Le README prévoit une configuration pour les GPU de 8 à 16 Go (modèle 2B et LM 1.7B). `acestep/gpu_config.py` gère l'absence de bf16 (cas de la T4).
-- Le LM intégré est petit. Si les paroles en français sont plates, fais-les écrire par un LLM open source plus gros (environ 8 milliards de paramètres, quantifié) dans le même job, puis passe-les à ACE-Step. Choisis ce LLM après vérification : licence, qualité en français, tient sur T4.
+- Le LM intégré est petit. Si les paroles en français sont plates, fais-les écrire par un LLM open source plus gros (environ 8 milliards de paramètres, quantifié) dans le même job, puis passe-les à ACE-Step. Candidat retenu après vérification : Ministral 3 8B Instruct (Apache 2.0, français natif), à comparer en M2.
 - L'API hébergée api.acemusic.ai reste un secours désactivé par défaut (voir section 2, point 4).
 
 ### Paroles calées sur l'audio (karaoké, optionnel)
@@ -104,7 +104,7 @@ Parcours utilisateur :
 - Réutilise les plans du refrain quand il revient, pour réduire le nombre de plans uniques.
 
 ### Images clés
-- Candidats : **FLUX 3 Image Klein** (5,6 milliards de paramètres, environ 8 Go en INT8, licence FLUX Kommunity : vérifier l'usage personnel en UE) et **Z-Image Turbo** (Apache 2.0).
+- Candidats : **FLUX.2 [klein] 4B** (Apache 2.0, libre d'accès, multi-références) et **Z-Image Turbo** (Apache 2.0). Vérifié le 2026-12-05 : FLUX 3 Image Klein est écarté (dépôt soumis à acceptation, donc compte Hugging Face requis, et 25 Go de VRAM ou plus ; voir docs/DECISIONS.md D6).
 - Cohérence des personnages via images de référence (Klein accepterait jusqu'à 10 références, À VÉRIFIER).
 - La T4 est une carte Turing : pas de bf16 natif, pas de FP8. Vérifie ce qui tourne en fp16 ou INT8.
 
@@ -113,7 +113,7 @@ Parcours utilisateur :
 - Point de référence : un notebook Colab annonce environ 13 minutes pour 5 secondes en 480p sur T4 (https://github.com/Isi-dev/Google-Colab_Notebooks).
 - Faire tourner 2 plans en parallèle, un par GPU de la configuration T4 x2.
 - **Alternatives à comparer** si c'est trop lent ou si la qualité déçoit : FastWan2.2-TI2V-5B (Apache 2.0, distillé en 3 étapes) et LTX-Video 2B distillé (https://github.com/Lightricks/LTX-Video).
-- **Plans d'un personnage qui chante** (optionnel) : LongCat-Video-Avatar (MIT, au moins 16 Go en INT8, À VÉRIFIER sur T4). Si c'est impossible sur T4, documente-le et abandonne cette option.
+- **Plans d'un personnage qui chante** (optionnel) : LongCat-Video-Avatar (MIT) est abandonné, vérifié le 2026-12-05 : 13,6 milliards de paramètres et FlashAttention-2, infaisable sur T4.
 
 ### Post-production
 - Interpolation d'images (RIFE) pour la fluidité.
