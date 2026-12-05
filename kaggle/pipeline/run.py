@@ -15,6 +15,8 @@ def main(params):
         from .lyrics import run
     elif kind == "clip":
         from .clip import run
+    elif kind == "video_bench":
+        from .video_bench import run
     elif kind == "warmup":
         from .cache import run
     else:

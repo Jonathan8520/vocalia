@@ -8,6 +8,18 @@ Toutes les exécutions sont en mode batch (nouvelle version qui s'arrête à la 
 |---|---|---|---|---|---|---|
 | 2026-12-05 | vocalia-sonde (v1) | T4 x2 | ~42 s (66 s avec file) | 0,01 h | Sonde de l'environnement | OK |
 
+## Caches de poids (sessions sans GPU, hors quota GPU)
+
+Chaque cache est la sortie d'un notebook sans GPU, montée ensuite en entrée (`kernel_sources`) des notebooks de génération. Téléchargement depuis Hugging Face à ~300-400 Mo/s ; l'enregistrement de la sortie par Kaggle prend ensuite quelques minutes.
+
+| Date | Notebook | Contenu | Taille | Téléchargement | Durée totale (avec enregistrement) |
+|---|---|---|---|---|---|
+| 2026-12-05 | vocalia-poids-chanson | ACE-Step 1.5 (DiT turbo, LM 1.7B, encodeurs) + Whisper large-v3-turbo | 11,7 Go | ~40 s | ~7 min |
+| 2026-12-05 | vocalia-poids-paroles | Ministral 3 8B Instruct BF16 | 16,8 Go | — | terminé à 21:13 UTC |
+| 2026-12-05 | vocalia-poids-video-haut | Wan 2.2 I2V A14B « bruit fort » GGUF Q4_K_M + LoRA lightx2v 4 étapes + umt5-xxl fp8 | 17,6 Go | 60 s | ~5 min |
+| 2026-12-05 | vocalia-poids-video-bas | Wan 2.2 I2V A14B « bruit faible » GGUF Q4_K_M + LoRA lightx2v + VAE Wan 2.1 | 11,1 Go | 32 s | ~5 min |
+| 2026-12-05 | vocalia-poids-images | FLUX.2 [klein] 4B + Qwen3-4B + VAE FLUX.2 (format ComfyUI) | 16,1 Go | 44 s | ~12 min |
+
 ## Environnement Kaggle mesuré (2026-12-05, sonde v1)
 
 - GPU : 2 × Tesla T4, 15 360 Mio chacune, capacité 7.5, pilote 580.178.04. Le T4 x2 est décompté comme une seule session (0,01 h pour ~40 s).
