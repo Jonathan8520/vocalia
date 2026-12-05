@@ -36,3 +36,23 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
 - **Images clés** : FLUX.2 [klein] 4B (Apache 2.0, multi-références pour garder les mêmes personnages), alternative Z-Image Turbo. **FLUX 3 Image Klein écarté** : dépôt soumis à acceptation (il faudrait un compte Hugging Face, or on ne crée aucun compte) et 25 Go de VRAM ou plus.
 - **Animation** : Wan 2.2 I2V A14B en GGUF Q4_K_M + LoRA lightx2v 4 étapes, en reproduisant d'abord la voie éprouvée sur T4 (ComfyUI sans interface + ComfyUI-GGUF). **LongCat-Video-Avatar abandonné** (13,6B paramètres, FlashAttention-2 requis).
 - **Contrôle de l'audio** : Whisper large-v3-turbo (MIT) pour la transcription ; pas de Demucs par défaut (licence des poids floue) : alignement sur le mixage, ou extraction de la voix par ACE-Step lui-même si besoin. Rythme : beat_this (MIT) ou librosa ; pas madmom (modèles NC).
+
+## D7. État et file d'attente dans un Durable Object plutôt que dans Workers KV (2026-12-05)
+
+- **Constat** : KV gratuit est limité à 1 000 écritures par jour et n'est cohérent qu'à terme (jusqu'à 60 s). Une file d'attente modifiée à la fois par le site et par le suivi des jobs risque des pertes de mises à jour.
+- **Vérifié** (https://developers.cloudflare.com/durable-objects/platform/pricing/, 2026-12-05) : les Durable Objects à stockage SQLite sont inclus dans le plan Workers Free (100 000 requêtes par jour, 13 000 Go-s par jour, 5 millions de lignes lues, 100 000 lignes écrites, 5 Go), sans carte ; au-delà, les opérations échouent sans facturation.
+- **Retenu** : un Durable Object unique `Hub` garde les créations, les jobs, les estimations et la limitation des tentatives de connexion, avec une cohérence forte. Il se réveille lui-même chaque minute (alarme) tant qu'un job tourne. Un Cron Trigger toutes les 5 minutes sert de filet de sécurité. KV n'est plus nécessaire.
+- **Alternative écartée** : KV + Cron Trigger chaque minute (écritures limitées, conflits possibles).
+
+## D8. Adresse publique de l'API : Cloudflare Pages en proxy (2026-12-05)
+
+- **Constat** : le sous-domaine workers.dev du compte Cloudflare est dérivé de l'adresse e-mail de Jonathan. Le mettre dans le site (repo public) exposerait une donnée personnelle.
+- **Retenu** : le Worker n'a pas d'adresse publique (`workers_dev = false`). Un projet Cloudflare Pages gratuit (`worker/pages/`), sur un sous-domaine pages.dev neutre, relaie `/api/*` vers le Worker par liaison de service.
+- **Alternatives écartées** : servir tout le site depuis le Worker (adresse imposée par CLAUDE.md : GitHub Pages) ; injecter l'adresse au déploiement par GitHub Actions (l'adresse resterait visible dans le site publié).
+
+## D9. Un notebook Kaggle par chanson et par clip (2026-12-05)
+
+- Chaque chanson a son notebook `vocalia-c-<id>` : les versions successives contiennent les propositions de paroles puis la musique. Chaque clip a son notebook `vocalia-v-<id>`, qui reçoit en entrée la sortie du notebook de sa chanson (`kernel_sources`).
+- L'API permet de lire la sortie d'une version précise (`ListKernelSessionOutput` avec `versionLabel = "v<N>"`), donc la musique reste accessible même si d'autres versions suivent.
+- Les poids sont lus depuis la sortie d'un notebook de cache sans GPU (`vocalia-poids-chanson` : ACE-Step 10,1 Go + Whisper 1,6 Go ; 40 s de téléchargement, ~6 min de sauvegarde), monté en entrée des notebooks de génération.
+- Le mot de passe est comparé sans tenir compte des majuscules ni des espaces autour (claviers de téléphone qui ajoutent une majuscule) ; la sécurité repose sur la limitation des tentatives (8 échecs par IP en 15 min, 40 au total par heure).

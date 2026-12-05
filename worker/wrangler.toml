@@ -1,0 +1,34 @@
+# Worker Vocalia (plan gratuit). Il n'a pas d'adresse publique (workers_dev = false) :
+# le site l'appelle via le petit projet Cloudflare Pages de pages/ (liaison de service),
+# ce qui évite de publier le sous-domaine workers.dev du compte.
+name = "vocalia"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]
+
+# Filet de sécurité : le Durable Object se réveille lui-même chaque minute tant qu'un job tourne.
+[triggers]
+crons = ["*/5 * * * *"]
+
+[observability]
+enabled = true
+
+[vars]
+ALLOWED_ORIGINS = "https://jonathan8520.github.io,http://localhost:8080"
+PIPELINE_REPO = "Jonathan8520/vocalia"
+WEIGHTS_SONG = "vocalia-poids-chanson"
+WEIGHTS_LYRICS = "vocalia-poids-paroles"
+WEIGHTS_CLIP = ""
+MAX_RUNNING = "2"
+SESSION_VERSION = "1"
+# PIPELINE_REF (commit du pipeline Kaggle) est fixé au déploiement : voir scripts/deploy.sh.
+# Secrets (wrangler secret put) : KAGGLE_API_TOKEN, KAGGLE_USERNAME, SESSION_SECRET, SITE_PASSWORD_HASH.

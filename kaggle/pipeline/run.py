@@ -1,0 +1,26 @@
+"""Point d'entrée : exécute un job décrit par un dictionnaire de paramètres."""
+import json
+import sys
+
+from .common import Job, gpu_report, log
+
+
+def main(params):
+    log("Job", params.get("type"), params.get("id"))
+    log(gpu_report())
+    kind = params.get("type")
+    if kind == "song":
+        from .song import run
+    elif kind == "lyrics":
+        from .lyrics import run
+    elif kind == "clip":
+        from .clip import run
+    elif kind == "warmup":
+        from .cache import run
+    else:
+        raise SystemExit(f"Type de job inconnu : {kind}")
+    Job(params).run(run)
+
+
+if __name__ == "__main__":
+    main(json.load(open(sys.argv[1])))
