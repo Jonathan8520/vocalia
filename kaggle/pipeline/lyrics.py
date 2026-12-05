@@ -186,12 +186,15 @@ def run(job):
     if p.get("type") == "lyrics_bench":
         out = []
         for b in p.get("briefs", []):
-            q = {**p, **b}
-            job.start(f"paroles_{b.get('name', len(out))}")
-            (r, m, v), attempts = write_checked(engine, q, tries=1)
-            job.stop(f"paroles_{b.get('name', len(out))}")
-            out.append({"name": b.get("name"), "brief": brief(q), **{k: r.get(k) for k in ("title", "caption", "lyrics", "raw")},
-                        "metrics": m, "verdict": v, "stats": attempts[-1]["stats"]})
+            q = {k: v for k, v in p.items() if k != "briefs"}
+            q.update(b)
+            for i in range(int(p.get("samples", 1))):
+                name = f"{b.get('name', len(out))}_{i + 1}"
+                job.start(f"paroles_{name}")
+                (r, m, v), attempts = write_checked(engine, q, tries=1)
+                job.stop(f"paroles_{name}")
+                out.append({"name": name, "brief": brief(q), **{k: r.get(k) for k in ("title", "caption", "lyrics", "raw")},
+                            "metrics": m, "verdict": v, "stats": attempts[-1]["stats"]})
         job.result["meta"]["bench"] = out
         job.result["meta"]["vram_pic_go"] = peak_vram_gb()
         return
