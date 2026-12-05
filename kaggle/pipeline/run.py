@@ -11,7 +11,7 @@ def main(params):
     kind = params.get("type")
     if kind == "song":
         from .song import run
-    elif kind == "lyrics":
+    elif kind in ("lyrics", "lyrics_bench"):
         from .lyrics import run
     elif kind == "clip":
         from .clip import run

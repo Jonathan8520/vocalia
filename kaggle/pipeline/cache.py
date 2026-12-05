@@ -6,6 +6,10 @@ from .common import WORK
 
 GROUPS = {
     "acestep": [("ACE-Music/Ace-Step1.5", "acestep-checkpoints", None)],
+    "ministral": [("mistralai/Ministral-3-8B-Instruct-2512-BF16", "ministral-3-8b",
+                   ["model-*.safetensors", "model.safetensors.index.json", "config.json", "generation_config.json",
+                    "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "chat_template.jinja",
+                    "processor_config.json"])],
     "whisper": [("openai/whisper-large-v3-turbo", "whisper-large-v3-turbo",
                  ["*.json", "*.safetensors", "*.txt", "*.model", "*.tiktoken"])],
 }

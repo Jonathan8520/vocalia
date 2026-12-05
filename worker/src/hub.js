@@ -39,7 +39,9 @@ export class Hub extends DurableObject {
   async alarm() {
     let active = 0;
     try {
-      ({ active } = await this.engine.tick());
+      const r = await this.engine.tick();
+      active = r.active;
+      if (r.log.length) console.log(r.log.join('\n'));
     } finally {
       if (active > 0) await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
     }

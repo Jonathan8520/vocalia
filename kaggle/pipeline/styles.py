@@ -26,8 +26,12 @@ VOICES = {
 DURATIONS = {"courte": 60, "standard": 180}
 
 
-def caption(style=None, voice=None, extra=None):
-    parts = [STYLES.get(style or "", ""), VOICES.get(voice or "", ""), "French lyrics, intelligible vocals"]
+LANG_EN = {"fr": "French", "en": "English", "es": "Spanish", "it": "Italian", "de": "German", "pt": "Portuguese"}
+
+
+def caption(style=None, voice=None, extra=None, language="fr"):
+    parts = [STYLES.get(style or "", ""), VOICES.get(voice or "", ""),
+             f"{LANG_EN.get(language or 'fr', 'French')} lyrics, clear intelligible vocals"]
     if extra:
         parts.append(extra)
     return ", ".join(p for p in parts if p)[:500]

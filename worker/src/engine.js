@@ -382,7 +382,8 @@ export class Engine {
       const fresh = { ...(await this.kaggle.quota()), checkedAt: this.now() };
       await this.store.put('meta:quota', fresh);
       return fresh;
-    } catch {
+    } catch (e) {
+      console.warn(`quota Kaggle : ${e.message}`);
       return q;
     }
   }

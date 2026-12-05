@@ -5,6 +5,7 @@ import shutil
 from . import acestep_env, styles
 from .audio_qa import Transcriber, encode_mp3, full_report
 from .common import TMP, WORK, find_input_dir, gpu_report, log, peak_vram_gb
+from .lyricsmetrics import normalize_tags
 
 
 def _title_from_lyrics(lyrics):
@@ -34,7 +35,7 @@ def run(job):
 
     from acestep.inference import GenerationConfig, GenerationParams, create_sample, generate_music
 
-    lyrics = (p.get("lyrics") or "").strip()
+    lyrics = normalize_tags((p.get("lyrics") or "").strip())
     cap = p.get("caption") or ""
     bpm, keyscale = p.get("bpm"), p.get("keyscale") or ""
     if not lyrics:
@@ -47,11 +48,11 @@ def run(job):
         bpm, keyscale = bpm or s.bpm, keyscale or (s.keyscale or "")
         job.result["meta"]["lm_caption"] = s.caption
         if not cap:
-            style_cap = styles.caption(p.get("style"), p.get("voice"))
+            style_cap = styles.caption(p.get("style"), p.get("voice"), language=p.get("language", "fr"))
             cap = (style_cap + ". " + s.caption) if p.get("style") or p.get("voice") else s.caption
         job.stop("paroles_lm_acestep")
     if not cap:
-        cap = styles.caption(p.get("style"), p.get("voice"))
+        cap = styles.caption(p.get("style"), p.get("voice"), language=p.get("language", "fr"))
     cap = cap[:512]
 
     params = GenerationParams(caption=cap, lyrics=lyrics, vocal_language=p.get("language", "fr"),

@@ -59,3 +59,14 @@ def load(lm="acestep-5Hz-lm-1.7B", dit="acestep-v15-turbo", device="cuda"):
     if not ok:
         raise RuntimeError(f"LM : {msg}")
     return dit_h, llm_h
+
+
+def load_lm(lm="acestep-5Hz-lm-1.7B", device="cuda"):
+    """Charge seulement le LM d'ACE-Step (écriture de paroles, sans le DiT)."""
+    from acestep.llm_inference import LLMHandler
+    llm_h = LLMHandler()
+    msg, ok = llm_h.initialize(checkpoint_dir=os.path.join(CODE_DIR, "checkpoints"), lm_model_path=lm,
+                               backend="pt", device=device)
+    if not ok:
+        raise RuntimeError(f"LM : {msg}")
+    return llm_h
