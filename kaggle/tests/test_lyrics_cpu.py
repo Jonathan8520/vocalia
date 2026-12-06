@@ -69,7 +69,7 @@ class MinistralCpuTest(unittest.TestCase):
         with mock.patch.object(lyrics, "find_input_dir", return_value=None), \
                 mock.patch.dict(sys.modules, {"huggingface_hub": hub}):
             e = lyrics.MinistralCpu(threads=2)
-        hub.hf_hub_download.assert_called_once_with(lyrics.GGUF_REPO, lyrics.GGUF_FILE,
+        hub.hf_hub_download.assert_called_once_with(lyrics.GGUF_REPO, lyrics.GGUF_FILE, revision=lyrics.GGUF_REV,
                                                     local_dir="/tmp/vocalia/" + lyrics.GGUF_CACHE)
         self.assertEqual((e.source, e.path), ("huggingface", "/tmp/x/m.gguf"))
 

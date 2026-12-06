@@ -37,6 +37,7 @@ LLAMA_CPP_INDEX = "https://abetlen.github.io/llama-cpp-python/whl/cpu"
 GGUF_CACHE = "ministral-3-8b-gguf"
 GGUF_REPO = "mistralai/Ministral-3-8B-Instruct-2512-GGUF"
 GGUF_FILE = "Ministral-3-8B-Instruct-2512-Q4_K_M.gguf"
+GGUF_REV = "0102285ad796bd99af90f58de616092e5630e970"  # même révision que le cache (cache.py, « ministral_gguf »)
 
 LANGS = {k: NAMES_FR[k] for k in ("fr", "en", "es", "it", "de", "pt", "he")}  # langues chantées
 VOICE_FR = {"femme": "une chanteuse", "homme": "un chanteur", "duo": "un duo homme et femme"}
@@ -354,7 +355,8 @@ class MinistralCpu(Ministral):
         if d and os.path.isfile(os.path.join(d, fname)):
             return os.path.join(d, fname), "cache"
         from huggingface_hub import hf_hub_download
-        return hf_hub_download(GGUF_REPO, fname, local_dir="/tmp/vocalia/" + GGUF_CACHE), "huggingface"
+        return hf_hub_download(GGUF_REPO, fname, revision=GGUF_REV, local_dir="/tmp/vocalia/" + GGUF_CACHE), \
+            "huggingface"
 
     def generate(self, system, user, temperature=0.8, max_new_tokens=900):
         msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]

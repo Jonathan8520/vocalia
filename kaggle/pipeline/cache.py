@@ -29,6 +29,13 @@ GROUPS = {
                    ["model-*.safetensors", "model.safetensors.index.json", "config.json", "generation_config.json",
                     "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "chat_template.jinja",
                     "processor_config.json"])],
+    # Ministral sur CPU (llama.cpp) : GGUF officiel Q4_K_M, 5,2 Go, Apache 2.0, non soumis à acceptation (API HF,
+    # 2026-12-06) ; révision et empreinte épinglées (lfs.oid de l'API).
+    "ministral_gguf": [("mistralai/Ministral-3-8B-Instruct-2512-GGUF", "ministral-3-8b-gguf",
+                        ["Ministral-3-8B-Instruct-2512-Q4_K_M.gguf"],
+                        {"revision": "0102285ad796bd99af90f58de616092e5630e970",
+                         "sha256": {"Ministral-3-8B-Instruct-2512-Q4_K_M.gguf":
+                                    "33e7a72cf5e6e2cfc2f2847075acc013d68bba023e35310cef86b5cf8fdca761"}})],
     # Candidat pour les chansons entièrement en hébreu (Ministral n'annonce pas l'hébreu) : 16,4 Go, Apache 2.0.
     "qwen3": [("Qwen/Qwen3-8B", "qwen3-8b",
                ["*.safetensors", "*.json", "merges.txt", "vocab.json", "LICENSE"])],
