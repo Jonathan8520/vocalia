@@ -128,6 +128,36 @@ class EssaisTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(work, r["file"])))
             self.assertEqual([p for p in os.listdir(os.path.join(work, "plans")) if p.startswith("meilleur")], [])
 
+    def test_plan_accepte_ou_rate_reste_en_vol(self):
+        """attempt_failed : un plan accepté (meilleur essai) ou raté reste dans inflight jusqu'à shot_done ou
+        shot_failed, qui tournent hors verrou : le maybe_degrade d'un autre fil ne peut pas le convertir entre-temps."""
+        with tempfile.TemporaryDirectory() as work, mock.patch.object(clip.common, "WORK", work), \
+                mock.patch.object(clip, "log", lambda *a, **k: None):
+            for best in (True, False):
+                c = self.clip(work)
+                c.rec(N)["tries"] = [{"mode": "main"}, {"mode": "main"}]
+                if best:
+                    path = os.path.join(work, "meilleur.mp4")
+                    open(path, "wb").close()
+                    c.best[N] = {"score": 1, "path": path, "q": {"frames": EXPECTED, "suspect": ["x"]},
+                                 "item": {"n": N, "mode": "main", "seed": 103, "frames_src": FR}}
+                item = {"n": N, "mode": "backup", "seed": 2103, "rife": "rife", "frames_src": FR, "tag": "b",
+                        "camera": "static", "t0": 0.0}
+                c.inflight[N] = item
+                seen = []
+                with mock.patch.object(c, "shot_done", side_effect=lambda *a, **k: seen.append(N in c.inflight)), \
+                        mock.patch.object(c, "shot_failed", side_effect=lambda *a, **k: seen.append(N in c.inflight)):
+                    c.attempt_failed(item, {"pass": False, "problems": ["image figée 2.00 s"], "suspect": [],
+                                            "frames": EXPECTED})
+                self.assertEqual(seen, [True], best)
+            c = self.clip(work)  # essai suivant en file : plus en vol
+            c.inflight[N] = item = {"n": N, "mode": "main", "seed": 103, "rife": "rife", "frames_src": FR, "tag": "m",
+                                    "camera": "static", "t0": 0.0}
+            with mock.patch.object(c, "start_ok", return_value=True), mock.patch.object(c, "checkpoint"):
+                c.attempt_failed(item, {"pass": False, "problems": ["image figée 2.00 s"], "suspect": [],
+                                        "frames": EXPECTED})
+            self.assertEqual((N in c.inflight, [it["n"] for it in c.pending]), (False, [N]))
+
     def test_secours_coupe_reinterpolation_avec_soupcon(self):
         def cpu(src, mp4, expected, workdir, scd=False, presorted=False):
             open(mp4, "wb").close()
