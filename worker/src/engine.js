@@ -843,6 +843,9 @@ export class Engine {
     const variant = params.duration || creation.duration || creation.request?.duration || 'standard';
     const gpu = !(kind === 'lyrics' && this.lyricsOnCpu()) && !(kind === 'song' && this.songOnCpu(variant));
     if (!gpu && kind === 'lyrics') params = { ...params, engine: this.cpuLyricsEngine(params.language) };
+    // Chanson sur CPU avec un autre LM d'ACE-Step (SONG_CPU_LM, nom connu de acestep_env.EXTRA_LMS ; vide : le 1.7B).
+    const cpuLm = String(this.env.SONG_CPU_LM || '').trim();
+    if (!gpu && kind === 'song' && cpuLm) params = { ...params, lm_model: cpuLm };
     const job = {
       id: newId(12), kind, target: creation.id, status: 'pending', createdAt: opts.createdAt || this.now(), startedAt: null, runningAt: null,
       finishedAt: null, slug: opts.slug || creation.kernel, version: null, params, kernelSources, attempts: 0, lastStatus: null, error: null, gpu,
@@ -889,6 +892,10 @@ export class Engine {
     if (job.kind === 'lyrics' && !onGpu(job) && job.params && job.params.engine === 'gemma4-cpu') {
       // Sans cache Gemma (WEIGHTS_LYRICS_CPU_HE vide), le notebook télécharge les poids depuis Hugging Face.
       return list('WEIGHTS_LYRICS_CPU_HE');
+    }
+    if (job.kind === 'song' && !onGpu(job) && job.params && job.params.lm_model) {
+      // Poids de ce LM en plus (WEIGHTS_SONG_CPU_LM) ; sans cache, le notebook le télécharge (révision épinglée).
+      return uniq([...list('WEIGHTS_SONG'), ...list('WEIGHTS_SONG_CPU_LM')]);
     }
     if (job.kind !== 'clip') return list({ lyrics: onGpu(job) ? 'WEIGHTS_LYRICS' : 'WEIGHTS_LYRICS_CPU', song: 'WEIGHTS_SONG' }[job.kind]);
     const phase = job.params && job.params.phase;

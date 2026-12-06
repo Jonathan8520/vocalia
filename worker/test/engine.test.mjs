@@ -1023,6 +1023,25 @@ test('musique sur CPU (SONG_CPU) : durées listées seulement, mêmes poids, fil
   assert.equal(est['song:courte'], DEFAULT_ESTIMATES['song:courte']);
   assert.equal((await engine.state()).songEstimates.courte, est['song:courte:cpu']);
 
+  // Autre LM pour les chansons sur CPU (SONG_CPU_LM) : paramètre du notebook et poids en plus ; jamais sur GPU.
+  engine.env.SONG_CPU_LM = 'acestep-5Hz-lm-0.6B';
+  engine.env.WEIGHTS_SONG_CPU_LM = 'vocalia-poids-chanson-lm06';
+  engine.env.MAX_RUNNING = '2';
+  const lmSong = await engine.createSong({ lyrics: 'Petit\nLa la', duration: 'courte' });
+  const lmGpu = await engine.createSong({ lyrics: 'Grand\nLa la la', duration: 'standard' });
+  await engine.generateSong(lmSong.id);
+  await engine.generateSong(lmGpu.id);
+  await engine.tick();
+  const lp = kaggle.pushes.find((p) => p.slug === lmSong.kernel);
+  assert.equal(lp.gpu, false);
+  assert.equal(jobOf(lp).lm_model, 'acestep-5Hz-lm-0.6B');
+  assert.deepEqual(lp.kernelSources, ['vocalia-poids-chanson', 'vocalia-poids-chanson-lm06']);
+  const gp = kaggle.pushes.find((p) => p.slug === lmGpu.kernel);
+  assert.equal(gp.gpu, true);
+  assert.equal(jobOf(gp).lm_model, undefined);
+  assert.deepEqual(gp.kernelSources, ['vocalia-poids-chanson']);
+  engine.env.SONG_CPU_LM = '';
+
   // Réglage retiré : les nouvelles demandes repartent sur GPU.
   engine.env.SONG_CPU = '';
   assert.deepEqual((await engine.state()).songEstimates, { courte: DEFAULT_ESTIMATES['song:courte'], standard: DEFAULT_ESTIMATES['song:standard'] });

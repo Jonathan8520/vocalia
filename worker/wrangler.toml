@@ -53,6 +53,9 @@ MAX_RUNNING_CPU = "3"
 # contre 8 et ~14 min sur T4 mais 3 h à plus de 7 h d'attente de machine mesurées ce week-end (B5). Revenir aux
 # chansons standard sur GPU : "courte".
 SONG_CPU = "courte,standard"
+# Facultatif : SONG_CPU_LM, autre LM d'ACE-Step pour les chansons sur CPU (vide : le 1.7B ; à l'essai :
+# "acestep-5Hz-lm-0.6B", voir docs/RESULTS.md), poids en plus dans WEIGHTS_SONG_CPU_LM (sans cache : Hugging Face).
+WEIGHTS_SONG_CPU_LM = "vocalia-poids-chanson-lm06"
 # Facultatif : MAX_RUNNING_SONG_CPU, chansons sur CPU en même temps (défaut : MAX_RUNNING_CPU − 1, une place CPU
 # toujours gardée pour les paroles). MAX_RUNNING_CPU = 3 : deux chansons d'une heure à la fois, plus les paroles
 # (Kaggle a accepté 5 sessions CPU simultanées ; pas de quota d'heures CPU).
