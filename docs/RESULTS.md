@@ -340,10 +340,11 @@ But : savoir si une partie du travail peut éviter la file d'attente des T4 (B5)
   - M7 site déployé : toutes les pages de la section 1, application installable.
 - **Jalons commencés** :
   - M2 : Ministral reste le parolier. Le LM d'ACE-Step est écarté (D19, 1 proposition sur 6 passe les contrôles). Depuis D20, les paroles sont écrites sur CPU (GGUF Q4_K_M, llama.cpp ; 5 sur 6 au banc) sans attendre de T4. Mélange de langues sur CPU : 3 bons sur 4, le défaut restant (vers en anglais) est maintenant refusé. Hébreu complet sur CPU : 4 sur 6 après correction du compte des syllabes, mais hébreu faible à la lecture ; le banc Qwen3 sur GPU, pour comparer, attend une T4.
-  - M4 : le pipeline de clip est écrit et testé sur CPU (420 tests du pipeline, quatre revues adversariales). Le premier clip de 30 s attend une T4 depuis 06:04 UTC (plus de 4 h). Il tourne sur la version fc10ba3, sans les correctifs 2a5d0d6 à 272b694, qui portent sur des cas rares.
+  - M4 : le pipeline de clip est écrit et testé sur CPU (420 tests du pipeline, quatre revues adversariales). Le premier clip de 30 s attend une T4 depuis 06:04 UTC (plus de 7 h à 13:08). Il tourne sur la version fc10ba3, sans les correctifs 2a5d0d6 à 272b694, qui portent sur des cas rares.
   - M8 : historique git vérifié, README mis à jour.
 - **Chansons courtes sur CPU (D21)** : en production (`SONG_CPU = "courte"`). Première chanson de test tuée faute de mémoire vive, corrigé (ACE-Step libéré avant les paroles synchronisées). Second essai : **28 min 47 s du clic à « prête »**, sans attente de machine, rappel Whisper 0,94. Le banc de 3 min sur CPU est en cours.
 - **Hébreu complet (D22)** : Gemma 4 26B-A4B sur CPU remplace Ministral pour les chansons entièrement en hébreu : meilleur texte 9 fois sur 9 au jury à l'aveugle, notes ~5,6 sur 10 contre ~2,1, et 4,7 jetons/s. Ses mots dans une autre écriture (arabe, coréen, thaï) sont empêchés par une garde d'écriture pendant la génération, et refusés par les contrôles. La traduction française montrée est désormais une traduction littérale faite après coup (meilleure 20 fois sur 20 au jury à l'aveugle).
+- **Déployé à 13:05 UTC** (Worker et site, commit 9f8241a, après deux revues adversariales) : D22 et la traduction littérale en production. Première vraie demande en hébreu lancée depuis le site à 13:08 UTC (description de test, chanson courte).
 - **Prononciation du ח** : le banc `pron_bench` a tranché pour la graphie chantée « kh » (D18) ; « r », la valeur provisoire, était la pire. Écoute de Jonathan facultative.
 - **Mesures clés** :
   - paroles sur CPU en ~8 min du clic au résultat ;
@@ -355,7 +356,7 @@ But : savoir si une partie du travail peut éviter la file d'attente des T4 (B5)
 - **Problèmes ouverts** :
   - attentes de 3 h à près de 5 h avant qu'une T4 démarre (B5) ; atténuées pour les paroles et les chansons courtes, désormais sur CPU (D20, D21) ;
   - session fantôme (B4) ;
-  - chanson standard de 3 min pas encore mesurée de bout en bout (sa musique attend une T4 depuis 08:36 UTC).
+  - chanson standard de 3 min pas encore mesurée de bout en bout (sa musique attend une T4 depuis 08:36 UTC, plus de 4 h 30 à 13:08 ; le banc de 3 min sur CPU tourne en parallèle).
 - **Prochaine étape** :
   1. analyser le clip M4 (contrôles, planches de vignettes, temps) ;
   2. chanson de 3 min sur CPU : la passer sur CPU si elle y prend nettement moins que les attentes de T4 ;
