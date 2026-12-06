@@ -18,6 +18,7 @@ Toutes les exécutions sont en mode batch (nouvelle version qui s'arrête à la 
 | 2026-12-06 | vocalia-c-… (paroles de la chanson test de 3 min, lancé par le Worker) | T4 x2 | ~7 min de session (file d'attente : **4 h 55**, de 03:23 à ~08:18 UTC) | ~0,12 h | Chanson standard de bout en bout depuis le site | **OK** : paroles prêtes à ~08:25 UTC |
 | 2026-12-06 | vocalia-dev-paroles-acestep (v1) | T4 x2 | 403 s (file d'attente : ~4 min, de 08:25 à 08:29 UTC) | ~0,11 h | M2 : LM d'ACE-Step (1.7B, mode description) sur les 3 descriptions du banc Ministral | **Écarté** : 1 essai sur 6 passe (voir « M2 : LM d'ACE-Step » ci-dessous) |
 | 2026-12-06 | vocalia-dev-paroles-cpu (v1) | **sans GPU** (CPU, 4 processeurs) | 994 s (démarrage immédiat à 08:37 UTC) | 0 h GPU | M2 et B5 : Ministral 3 8B en GGUF Q4_K_M (llama.cpp) sur CPU, même banc que la version GPU | **OK** : 5 sur 6 passent, 3,4 jetons/s ; retenu pour les paroles (D20) |
+| 2026-12-06 | vocalia-c-… (paroles sur CPU, lancé par le Worker déployé avec LYRICS_CPU = 1) | **sans GPU** | 263 s de session ; **8 min 13 s** du clic aux paroles prêtes (09:20:38 → 09:28:51 UTC) | 0 h GPU | D20 en production : description de test (départ à la retraite) | **OK** après correctif : 2e essai accepté ; indications de jeu dans les paroles, corrigées par `strip_directions` (voir « Paroles sur CPU ») |
 
 ## M1 : premier essai de chanson sur T4 (2026-12-06)
 
@@ -163,6 +164,14 @@ Notebook `vocalia-dev-paroles-cpu` (v1), **sans GPU**, même banc que Ministral 
   - rimes faibles, comme sur GPU ;
   - une erreur factuelle (« vingt-sept automnes » pour 70 ans) et un mot déformé (« défait'ère »). La version GPU a aussi ses maladresses.
 - **Temps attendu d'une demande** : environ 5 à 7 min, du clic aux paroles prêtes. Sur GPU, il faut 5 min **plus** l'attente d'une T4 (0 à 5 h mesurées, B5).
+
+**Premier essai réel depuis le site** (2026-12-06, Worker déployé avec `LYRICS_CPU = "1"`, description de test : un départ à la retraite, pêche et vieux vélo ; création supprimée ensuite) :
+
+- **Du clic aux paroles prêtes : 8 min 13 s** (09:20:38 → 09:28:51 UTC). Session Kaggle : 263 s. Le reste est le lancement par le Worker (alarme chaque minute), le démarrage de la session (~1 min 15 entre « running » et la première ligne du journal), l'enregistrement de la sortie et la lecture du résultat.
+- **Chargement du GGUF depuis le cache monté** (`/kaggle/input`, gcsfuse) : 17,7 s pour ouvrir le modèle (26 s avec l'installation de llama.cpp). Première lecture des consignes : 67 s (71 s au banc, fichier local) : le mmap sur le montage n'est pas plus lent que la copie locale.
+- **Écriture** : 233 s, deux essais (3,3 jetons/s, 4 fils). Le premier est refusé (« pas de refrain »), le second passe.
+- **Défaut trouvé** : le second essai commençait par huit lignes « [Tune] *(guitare douce)* », et le refrain était entre astérisques. Les contrôles l'ont accepté, alors qu'ACE-Step aurait chanté ces indications. **Correctif** (`lyrics.strip_directions`, commit `ee48da3`, appliqué à toutes les réponses du parolier) : retire les astérisques, les parenthèses d'indications de jeu (« (bis) », « (guitare seule) », « x2 »), les lignes sans lettre et les balises inconnues sans vers. Il garde les parenthèses chantées (« (oh oh) »). Rejoué sur cette réponse : quatre sections propres, contrôles passés.
+- **Estimation apprise** par le Worker pour `lyrics:cpu` : 444 s.
 
 ## Caches de poids (sessions sans GPU, hors quota GPU)
 
