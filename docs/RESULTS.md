@@ -313,6 +313,16 @@ Notebook `vocalia-dev-chanson-cpu` (v1), **sans GPU**, chanson courte (60 s), pa
 | 20261208 | 0,61 (réussie) | 0,29 (refusée) |
 
   - **Écarté** : 0 réussite sur 5 en int8 contre 3 sur 3 en float32. Le temps gagné (~4 min par candidate) serait perdu en secondes candidates, et le chant n'est plus intelligible. En float32, une candidate d'une minute prend ici 850 à 865 s (14 min).
+- **LM 0.6B d'ACE-Step au lieu du 1.7B, sur CPU** (MIT, libre d'accès, `acestep_env.EXTRA_LMS`, option de banc `lm_model`) : banc apparié `vocalia-dev-chanson-cpu-lm06` v1 contre `vocalia-dev-chanson-cpu-f32` v1, mêmes paroles, mêmes réglages, mêmes graines.
+
+| Graine | 1.7B : rappel | 0.6B : rappel |
+|---|---|---|
+| 20261206 | 0,80 | **1,00** |
+| 20261207 | 1,00 | **1,00** |
+| 20261208 | 0,61 | **0,83** |
+
+  - Toutes réussies. Phase 1 du LM 34 à 38 s au lieu de 72 à 87 s, phase 2 199 à 206 s au lieu de 434 à 438 s : **~600 s par candidate d'une minute au lieu de ~855 s (−30 %)**. Diffusion et VAE inchangés. Paroles synchronisées : confiance 1,0 des deux côtés.
+  - Trois graines ne suffisent pas, et le rappel ne mesure que l'intelligibilité, pas la musicalité (le LM écrit le plan de la musique). Bancs élargis lancés à 14:15 UTC : 3 graines de plus pour chaque LM (pop, voix d'homme), et une chanson de 3 min avec le 0.6B pour mesurer le temps.
 
 ## Caches de poids (sessions sans GPU, hors quota GPU)
 
