@@ -125,6 +125,8 @@ a { color: inherit; }
 .tabbar a[aria-current="page"] { color: var(--plum); background: var(--grad); }
 .tabbar .dot { position: absolute; top: 10px; right: calc(50% - 22px); width: 9px; height: 9px; border-radius: 50%; background: var(--apricot); box-shadow: 0 0 0 2px var(--plum); }
 
+/* main reçoit le focus à chaque page (lecteurs d'écran) : jamais de cadre autour de toute la page. */
+main:focus-visible { outline: none; }
 main { display: block; outline: none; width: 100%; max-width: 680px; margin: 0 auto; padding: 8px 20px calc(var(--tabbar-h) + 44px + var(--safe-b)); }
 
 @media (min-width: 820px) {
@@ -482,3 +484,62 @@ details > summary::-webkit-details-marker { display: none; }
 .dropzone b { font: 600 1.25rem/1.2 var(--display); word-break: break-word; }
 .dropzone small { color: var(--muted); }
 .dropzone.done { border-style: solid; border-color: var(--sage-ink); background: var(--sage); }
+
+/* ---------- Clip en cours : heure de fin, étapes (images, animation, montage) ---------- */
+.vinyl.small { width: min(34vw, 132px); margin-bottom: 16px; }
+.clip-live { display: grid; justify-items: center; gap: 4px; }
+.clip-eta { font-size: clamp(1.9rem, 8.6vw, 2.6rem); line-height: 1.08; text-wrap: balance; }
+.clip-now { margin: 0 0 4px; font-weight: 700; font-size: 1.12rem; text-wrap: balance; }
+.stages {
+  list-style: none; width: 100%; margin: 16px 0 12px; padding: 0;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+}
+.stages li { display: grid; gap: 8px; justify-items: center; color: var(--muted); font-weight: 600; font-size: 0.95rem; line-height: 1.2; }
+.stages .bar { display: block; width: 100%; height: 8px; border-radius: 99px; background: var(--rose); overflow: hidden; }
+.stages .bar > span { display: block; height: 100%; border-radius: inherit; background: var(--grad); transition: width 1s ease; }
+.stages li.done { color: var(--sage-ink); }
+.stages li.done .bar > span { background: var(--sage-ink); }
+.stages li.done .lbl::before { content: "✓ "; content: "✓ " / ""; }
+.stages li.now { color: var(--plum); }
+
+/* ---------- Images clés d'un clip ---------- */
+.keys { margin-top: 26px; }
+.keys h2 { margin-bottom: 6px; }
+.key-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 10px 0 14px; }
+.key-grid.tall { grid-template-columns: repeat(3, 1fr); }
+@media (min-width: 560px) {
+  .key-grid { grid-template-columns: repeat(3, 1fr); }
+  .key-grid.tall { grid-template-columns: repeat(4, 1fr); }
+}
+.key {
+  position: relative; display: block; width: 100%; min-height: 44px; padding: 0; border: 0; border-radius: 14px; overflow: hidden;
+  aspect-ratio: 1248 / 720; background: var(--rose); box-shadow: var(--shadow); cursor: zoom-in; transition: transform 0.15s;
+}
+.key-grid.tall .key { aspect-ratio: 720 / 1248; }
+.key img { width: 100%; height: 100%; object-fit: cover; }
+.key:active { transform: scale(0.98); }
+.key.broken { cursor: default; }
+.key.broken img { visibility: hidden; }
+.key.broken::after {
+  content: "Image bientôt disponible"; position: absolute; inset: 0; display: grid; place-items: center; padding: 8px;
+  font-size: 0.85rem; color: var(--muted); text-align: center;
+}
+.keys-box .key-grid { margin-top: 4px; }
+
+/* Image en grand, par-dessus la page */
+.viewer {
+  width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; inset: 0; border: 0;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 12px calc(14px + var(--safe-b));
+  background: rgba(24, 12, 32, 0.95); color: var(--cream);
+}
+.viewer[open] { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 14px; place-items: center; }
+.viewer::backdrop { background: rgba(24, 12, 32, 0.6); }
+.viewer img { max-width: 100%; max-height: 100%; min-height: 0; object-fit: contain; border-radius: 12px; background: #000; }
+.viewer-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; }
+.viewer-count { min-width: 5.5em; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+.viewer .icon-btn { width: 52px; height: 52px; }
+svg.flip { transform: rotate(180deg); }
+
+/* Clip prêt : paroles pas placées (message doux) ; import : bloc des paroles dans une pile */
+.kar-note { margin: 14px 0 0; }
+.stack > .disclosure { margin-top: 0; }

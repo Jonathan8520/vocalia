@@ -264,8 +264,26 @@ export function morph(el, change) {
   return undefined;
 }
 
-// Durée estimée d'un clip (même formule que le Worker) : temps fixe + temps par minute de chanson.
+// Durée estimée d'un clip, toutes étapes comprises (même formule que clipSeconds du Worker, voir le test).
+// Tant que moins de deux clips ont été mesurés : temps fixe + temps par minute de chanson. Ensuite, modèle mesuré :
+// 1,15 × (temps fixe + plans × temps par plan + finition × minutes), le nombre de plans étant plafonné.
+// Toujours sous 7 h + finition × minutes, et sous 8 h 40.
+const CLIP_DEFAULTS = { 'clip:base': 1200, 'clip:minute': 4400, 'clip:par_plan': 290, 'clip:post': 190 };
+const CLIP_PLAN_CAP_S = 7 * 3600;
+const CLIP_MAX_S = 9 * 3600 - 1200;
+const positive = (v, d) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d);
 export function clipSeconds(est, durationS) {
-  const minutes = Math.max(0.5, (Number(durationS) || 180) / 60);
-  return Math.round(((est && est['clip:base']) || 1200) + ((est && est['clip:minute']) || 4400) * minutes);
+  const e = est || {};
+  const D = Number(durationS) > 0 ? Number(durationS) : 180;
+  const min = Math.max(0.5, D / 60);
+  const base = positive(e['clip:base'], CLIP_DEFAULTS['clip:base']);
+  const post = positive(e['clip:post'], CLIP_DEFAULTS['clip:post']);
+  let t;
+  if ((Number(e['clip:mesures']) || 0) >= 2) {
+    const perShot = positive(e['clip:par_plan'], CLIP_DEFAULTS['clip:par_plan']);
+    const ceiling = Math.max(1, Math.floor((CLIP_PLAN_CAP_S - base - post * min) / perShot));
+    const shots = Math.min(Math.ceil((0.78 * D) / 4.5), ceiling);
+    t = 1.15 * (base + shots * perShot + post * min);
+  } else t = base + positive(e['clip:minute'], CLIP_DEFAULTS['clip:minute']) * min;
+  return Math.round(Math.min(t, CLIP_PLAN_CAP_S + post * min, CLIP_MAX_S));
 }
