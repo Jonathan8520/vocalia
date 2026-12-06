@@ -629,7 +629,11 @@ function liveEta() {
 function syncEta(job) {
   const el = $('[data-eta]');
   if (!el || !job || job.late || job.remainingSeconds == null || !state) return;
-  el.dataset.eta = String(state.fetchedAt + job.remainingSeconds * 1000);
+  const at = state.fetchedAt + job.remainingSeconds * 1000;
+  // 60 s : plancher du Worker pour une demande en cours pas encore en retard, pas une vraie estimation. Le compte à
+  // rebours local continue (« presque fini… ») au lieu de remonter à 1 min à chaque mise à jour (revue du 2026-12-06).
+  if (job.status === 'running' && job.remainingSeconds <= 60 && at > +el.dataset.eta) return;
+  el.dataset.eta = String(at);
   tickEta();
 }
 
@@ -801,14 +805,17 @@ view.addEventListener('error', (e) => {
 
 // ---------- Page d'une chanson ----------
 // Traduction française d'une chanson chantée en hébreu, pour comprendre ce qui est chanté. Depuis D22, traduction
-// littérale faite après coup, vers par vers ; « (?) » marque un mot que le traducteur n'a pas compris (souvent un mot
-// faux). L'hébreu écrit par l'IA a des fautes : on le dit simplement, avec le conseil de faire relire.
+// littérale faite après coup, vers par vers (translationKind 'litterale') ; « (?) » y marque un mot que le traducteur
+// n'a pas compris (souvent un mot faux). Sinon (secours, chansons d'avant D22) : traduction écrite avec les paroles,
+// qui embellit (jury du 2026-12-06), dite « approximative ». L'hébreu écrit par l'IA a des fautes : on le dit
+// simplement, avec le conseil de faire relire.
 function translationHtml(c, heading = 'h2') {
   if (!c.translation) return '';
-  const doubt = /\(\?\)/.test(c.translation)
+  const literal = c.translationKind === 'litterale';
+  const doubt = literal && /\(\?\)/.test(c.translation)
     ? ' Un «&nbsp;(?)&nbsp;» marque un mot que la traduction n\'a pas compris&nbsp;: c\'est souvent un mot à corriger.' : '';
   return `<${heading}${heading === 'h2' ? ' style="margin-top:30px"' : ''}>Ce que ça veut dire</${heading}>
-    <p class="muted small">La traduction en français de ${c.status === 'ready' ? 'ta chanson' : 'ces paroles'}. L'hébreu peut contenir des fautes&nbsp;: si tu peux, fais relire les paroles par quelqu'un qui parle hébreu avant d'offrir la chanson.${doubt}</p>
+    <p class="muted small">${literal ? 'La traduction mot à mot' : 'La traduction en français'} de ${c.status === 'ready' ? 'ta chanson' : 'ces paroles'}. ${literal ? 'Elle peut être maladroite' : 'Elle peut être approximative'}, et l'hébreu peut contenir des fautes&nbsp;: si tu peux, fais relire les paroles par quelqu'un qui parle hébreu avant d'offrir la chanson.${doubt}</p>
     <div class="lyrics-sheet translation" dir="ltr" lang="fr">${lyricsHtml(c.translation)}</div>`;
 }
 
