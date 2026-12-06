@@ -202,8 +202,9 @@ async function part(request, env, id, params) {
   return relay(request, env, { kernel: k, version: parseInt(v, 10), file: f, type: typeOf(f) }, { cache: 'private, no-store' });
 }
 
-// Avancement d'un clip envoyé par son notebook (lien signé progress_url, sans jeton de session). Réponse
-// {stop: false} ou {stop: true} (clip supprimé : le notebook s'arrête proprement entre deux plans).
+// Avancement d'un clip ou d'une chanson envoyé par son notebook (lien signé progress_url, sans jeton de session).
+// Réponse {stop: false} ou {stop: true} (création supprimée : le notebook s'arrête proprement, entre deux plans d'un
+// clip, au début de l'étape suivante d'une chanson).
 async function progress(request, env, jobId, params) {
   if (!(await checkMedia(env, `/api/progress/${jobId}`, params.get('exp'), params.get('sig')))) return json({ error: 'Lien expiré' }, 403);
   let body;

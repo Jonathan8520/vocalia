@@ -94,6 +94,27 @@ export function shortEta(seconds) {
   return rest ? `${h} h ${String(rest).padStart(2, '0')}` : `${h} h`;
 }
 
+// Où en est une chanson en cours, d'après l'avancement envoyé par son notebook (job.progress de la file du Worker :
+// musique d'une version, vérification, paroles qui suivent la chanson, dernière touche) ; '' sans avancement. « Refait
+// la musique » seulement si une seconde version a vraiment commencé (done ≥ 2), jamais supposé d'après le temps.
+export function songStep(job) {
+  const p = job && job.status === 'running' && job.kind === 'song' ? job.progress : null;
+  if (!p) return '';
+  const again = Number.isInteger(p.done) && p.done >= 2;
+  switch (p.step) {
+    case 'musique':
+      return again ? 'Un peu plus long que prévu : la première version ne convenait pas, Vocalia refait la musique.' : 'Vocalia compose la musique.';
+    case 'controles':
+      return `${again ? 'Nouvelle musique composée' : 'Musique composée'}, Vocalia vérifie que les paroles s'entendent bien.`;
+    case 'synchro':
+      return 'Musique vérifiée, Vocalia prépare les paroles qui suivent la chanson.';
+    case 'encodage':
+      return 'Presque fini : Vocalia prépare ta chanson à écouter.';
+    default:
+      return '';
+  }
+}
+
 export function clock(t) {
   if (!isFinite(t)) return '0:00';
   const s = Math.floor(t);

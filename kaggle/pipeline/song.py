@@ -18,7 +18,17 @@ les candidates (une seule chanson de 180 s tient sur la T4 du DiT en float32). L
 LM, et les n candidates sont générées en appels de taille <= k, avec des graines distinctes (meta.batches),
 reproductibles à découpage identique (acestep_env.candidate_seeds). Chaque appel refait la phase 1 du LM (CoT) :
 langue devinée, bpm et tonalité s'ils manquent, légende réécrite ; meta.lm_language est donc lu sur la candidate
-retenue. En cas d'échec, meta.nan_first donne le premier sous-module non fini vu par la sonde d'acestep_env."""
+retenue. En cas d'échec, meta.nan_first donne le premier sous-module non fini vu par la sonde d'acestep_env.
+
+Avancement (params.progress_url, lien signé du Worker ; common.Progress) : au début de la musique de chaque candidate
+(étape « musique », done = numéro de la candidate à partir de 1, total = nombre maximal prévu), des contrôles de chaque
+candidate (« controles », mêmes nombres ; sur GPU, un message pour tout le lot), des paroles synchronisées (« synchro »)
+et de l'encodage MP3 (« encodage »). Rien d'autre : ni paroles ni description. Le Worker en tire l'étape affichée et le
+reste annoncé (une seconde candidate n'est annoncée que si elle commence vraiment). Chacun de ces débuts est un point de
+contrôle : si le Worker a répondu {"stop": true} (chanson supprimée), le job s'arrête là (common.Stopped, result.stopped
+= l'étape qui n'a pas commencé), au lieu de laisser tourner la session pour rien. Une erreur réseau n'a aucun effet
+(l'envoi est refait en fond ; un Worker qui ne répond plus n'est pas attendu).
+La musique d'une candidate (jusqu'à ~55 min sur CPU) ne s'interrompt pas : l'arrêt vient au début des contrôles."""
 import gc
 import os
 import shutil
@@ -26,7 +36,7 @@ import sys
 
 from . import acestep_env, lyricsync, styles
 from .audio_qa import Transcriber, encode_mp3, full_report
-from .common import TMP, WORK, gpu_report, log, peak_vram_gb
+from .common import TMP, WORK, Progress, gpu_report, log, peak_vram_gb, post_json
 from .langs import language_of, mix_of
 from .lyricsmetrics import normalize_tags
 from .pronounce import DEFAULT_FIN, DEFAULT_HET, changed_lines, clean_fin, clean_het, to_singing
@@ -42,6 +52,15 @@ def _title_from_lyrics(lyrics):
 
 
 def run(job):
+    prog = Progress(job.params.get("progress_url"), post=post_json)
+    try:
+        make(job, prog)
+    finally:
+        prog.close()  # derniers messages envoyés (quelques secondes au plus), même après une erreur
+
+
+def make(job, prog):
+    """La chanson ; prog : avancement envoyé au Worker (common.Progress), points de contrôle de l'arrêt."""
     p = job.params
     n = max(1, min(int(p.get("candidates", 1)), 3))
     target = styles.DURATIONS.get(p.get("duration"), 180)
@@ -136,8 +155,10 @@ def run(job):
 
     if device == "cpu" and n > 1:
         audios, reports = generate_until_pass(job, dit, llm, kw, n, target, int(p.get("seed", -1)), gen_dir, check,
-                                              before_next=drop_whisper, stop_on_pass=not p.get("all_candidates"))
+                                              before_next=drop_whisper, stop_on_pass=not p.get("all_candidates"),
+                                              begin=prog.begin)
     else:
+        prog.begin("musique", 1, n)  # un message pour tout le lot (GPU) ou la seule candidate
         job.start("generation_musique")
         try:
             audios = generate(job, dit, llm, kw, n, target, int(p.get("seed", -1)), gen_dir)
@@ -145,6 +166,7 @@ def run(job):
             job.stop("generation_musique")
         # Go (1e9), comme les autres jobs ; le GPU du DiT est corrigé des remises à zéro du pic faites à chaque appel.
         job.result["meta"]["vram_pic_go"] = acestep_env.merge_peak_go(peak_vram_gb(), dit)
+        prog.begin("controles", 1, n)
         job.start("controles")
         reports = [check(a) for a in audios]
         job.stop("controles")
@@ -162,6 +184,7 @@ def run(job):
         job.result["meta"]["cpu"]["ram_pic_gio_musique"] = ram_peak_gib()
         job.result["meta"]["cpu"]["liberes"] = acestep_env.release(dit, llm)
         job.save()  # si la session est tuée pendant la suite, ces mesures restent dans result.json (diagnostic)
+    prog.begin("synchro")
     job.start("paroles_synchro")
     try:
         # Whisper a pu être libéré (drop_whisper) avant une seconde candidate qui n'a pas pu se faire : rechargé ici.
@@ -179,6 +202,7 @@ def run(job):
     job.stop("paroles_synchro")
     if device == "cpu":
         job.result["meta"]["cpu"]["ram_pic_gio"] = ram_peak_gib()  # pic de toute la session (Whisper compris)
+    prog.begin("encodage")
     job.start("encodage_mp3")
     out = os.path.join(WORK, "chanson.mp3")
     encode_mp3(audios[best]["path"], out)
@@ -219,7 +243,8 @@ def generate(job, dit, llm, kw, n, duration_s, seed=-1, save_dir=None, api=None)
     return audios
 
 
-def generate_until_pass(job, dit, llm, kw, n, duration_s, seed, save_dir, check, before_next=None, stop_on_pass=True):
+def generate_until_pass(job, dit, llm, kw, n, duration_s, seed, save_dir, check, before_next=None, stop_on_pass=True,
+                        begin=None):
     """Sans GPU (D21) : les n candidates une par une, chacune contrôlée (check) dès qu'elle est prête ; on s'arrête à
     la première qui passe les contrôles. Sur CPU, une candidate coûte ~20 min pour 1 min de musique (LM, diffusion
     et décodage proportionnels au nombre de candidates, mesuré) : la suivante ne sert que si la précédente échoue.
@@ -227,13 +252,17 @@ def generate_until_pass(job, dit, llm, kw, n, duration_s, seed, save_dir, check,
     prête, on la garde (comme generate_candidates). Renvoie (audios, reports) ; meta.batches cumule les appels
     (detail, seeds, calls) avec sequential = True ; timings generation_musique et controles = sommes des passages.
     before_next : appelé avant chaque candidate après la première (libérer de la mémoire).
-    stop_on_pass=False (banc d'essai, params.all_candidates) : les n candidates sont faites quoi qu'il arrive."""
+    stop_on_pass=False (banc d'essai, params.all_candidates) : les n candidates sont faites quoi qu'il arrive.
+    begin(step, done, total) : avancement (common.Progress.begin) au début de la musique et des contrôles de chaque
+    candidate, numérotée à partir de 1 ; peut lever common.Stopped (chanson supprimée) : aucune candidate de plus."""
     meta, timings = job.result["meta"], job.result["timings"]
     seeds = acestep_env.candidate_seeds(n, seed)
     audios, reports, details, spent = [], [], [], {"generation_musique": 0.0, "controles": 0.0}
     failed = None
     try:
         for i, s in enumerate(seeds):
+            if begin:
+                begin("musique", i + 1, n)  # point de contrôle : avant de libérer quoi que ce soit
             if i and before_next:
                 before_next()
             job.start("generation_musique")
@@ -249,6 +278,8 @@ def generate_until_pass(job, dit, llm, kw, n, duration_s, seed, save_dir, check,
             finally:
                 spent["generation_musique"] += job.stop("generation_musique")
                 details += (meta.get("batches") or {}).get("detail") or []
+            if begin:
+                begin("controles", i + 1, n)
             job.start("controles")
             try:
                 for a in got:

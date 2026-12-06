@@ -5,6 +5,7 @@
 //   « erreur »      le notebook échoue (pour un clip : une nouvelle tentative automatique, puis l'erreur) ;
 //   « occupé »      Kaggle refuse d'abord le lancement faute de machine libre (« En attente d'une machine ») ;
 //   « sans synchro » la chanson arrive sans horodatage des vers (paroles fixes) ;
+//   « deux versions » la première musique échoue aux contrôles : le notebook en compose une seconde ;
 //   « partiel »     (description du clip) la première session d'animation finit avec une sortie partielle
 //                   (ok: true, partial: true) : le Worker lance seul un notebook de suite qui reprend ;
 //   « coupure »     (description du clip) la première session d'animation finit en ERROR avec un result.json
@@ -20,6 +21,8 @@
 // avec le même corps que kaggle/pipeline/clip.py (phase, step, done, total, rate_s, eta_s ; aucune heure de fin
 // pendant la phase 1 ni pendant le montage ; pas d'identifiant de session Kaggle : l'arrêt après suppression passe
 // par la réponse {stop: true}) ; les fichiers de sortie passent par le vrai relais du Worker.
+// Chansons : le notebook envoie aussi son avancement (song.py : musique, contrôles de chaque version, paroles
+// synchronisées, MP3) ; {"stop": true} en réponse (chanson supprimée) l'arrête au début de l'étape suivante.
 // Variables : PORT (8080), DEV_DELAY (8 s ; 16 s par session de clip), CLIPS_READY (1), CLIP_PHASES (2),
 // DEV_QUOTA_USED (heures déjà utilisées sur 30, 7.5 par défaut ; 27 fait attendre un clip la remise à zéro).
 import { registerHooks } from 'node:module';
@@ -177,7 +180,34 @@ class FakeKaggle {
     const what = job.type === 'clip' ? `clip${job.phase ? ` phase ${job.phase}` : ''}${job.resume ? ' (suite)' : ''}` : job.type;
     console.log(`[kaggle simulé] ${req.slug} v${version} (${what}) sources : ${run.sources.join(', ') || 'aucune'}`);
     if (job.type === 'clip' && job.progress_url) this.notebook(run);
+    if (job.type === 'song' && job.progress_url) this.songNotebook(run);
     return { version };
+  }
+
+  // Ce que ferait le notebook d'une chanson (song.py, common.Progress) : début de chaque étape envoyé au Worker,
+  // arrêt au début de l'étape suivante si la réponse est {"stop": true}.
+  songNotebook(run) {
+    const { job } = run;
+    const steps = [['musique', 1, 2], ['controles', 1, 2]];
+    if (/deux versions/i.test(job.description || '')) steps.push(['musique', 2, 2], ['controles', 2, 2]);
+    steps.push(['synchro'], ['encodage']);
+    const post = async (i) => {
+      if (run.stoppedAt || run.canceled) return;
+      const [step, done, total] = steps[i];
+      const body = done ? { step, done, total } : { step };
+      try {
+        const res = await realFetch(job.progress_url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        const r = await res.json().catch(() => ({}));
+        if (r.stop) {
+          run.stoppedAt = Date.now();
+          run.stoppedStep = step;
+          console.log(`[kaggle simulé] ${run.slug} arrêt demandé par le Worker, avant l'étape ${step}`);
+        }
+      } catch (e) {
+        console.log(`[kaggle simulé] ${run.slug} avancement : ${e.message}`);
+      }
+    };
+    for (let i = 0; i < steps.length; i++) setTimeout(() => post(i), 300 + ((DELAY - 600) * i) / steps.length);
   }
 
   // Ce que ferait le notebook d'un clip : reprise par le relais signé si besoin, puis avancement envoyé au Worker
@@ -264,6 +294,7 @@ class FakeKaggle {
     const type = r.job.type;
     if (type === 'lyrics') return r.result || (r.result = { ok: true, type, meta: fakeLyrics(r.job, this.n++) });
     if (type === 'song') {
+      if (r.stoppedAt) return { ok: false, type, stopped: r.stoppedStep, error: `Stopped: arrêt demandé par le site (avant l'étape ${r.stoppedStep})` };
       const meta = { duration_s: 64, lyrics_timing: /sans synchro/i.test(r.job.description || '') ? null : fakeTiming(r.job.lyrics, 64) };
       return { ok: true, type, outputs: { audio: 'chanson.mp3', size_bytes: 1_200_000 }, meta, qa: {} };
     }

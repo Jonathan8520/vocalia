@@ -1,11 +1,16 @@
-"""Outils communs : chemins, journal, minuteries, résultat JSON, installation de paquets."""
+"""Outils communs : chemins, journal, minuteries, résultat JSON, avancement envoyé au Worker, installation de paquets."""
+import contextlib
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import traceback
+import urllib.error
+import urllib.request
 
 WORK = "/kaggle/working" if os.path.isdir("/kaggle") else os.path.abspath("out")
 TMP = "/tmp/vocalia"
@@ -124,6 +129,150 @@ def link_tree(src, dst):
                 os.symlink(s, d)
 
 
+USER_AGENT = "Mozilla/5.0 (compatible)"  # en-tête générique, comme clip.py
+
+
+def post_json(url, body, timeout=10):
+    """POST JSON sur un lien signé du Worker ; réponse JSON (ou None). Le lien n'est jamais journalisé."""
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"content-type": "application/json", "User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read(4096) or b"null")
+
+
+class Stopped(Exception):
+    """Arrêt propre demandé par le site (réponse {"stop": true} sur progress_url : création supprimée, ou job qui
+    n'est plus le sien), levé au début d'une étape (Progress.begin) ; Job.run l'écrit dans result.json."""
+
+    def __init__(self, where):
+        super().__init__(f"arrêt demandé par le site (avant l'étape {where})")
+        self.where = where
+
+
+_END = object()  # fin du fil d'avancement (Progress.close)
+
+
+def _retryable(e):
+    """Erreur d'envoi qu'un nouvel essai peut corriger : réseau, délai, Worker en panne (5xx), 408, 429. Pas une autre
+    réponse 4xx (lien expiré, corps refusé), qui serait la même au second essai."""
+    return not isinstance(e, urllib.error.HTTPError) or e.code >= 500 or e.code in (408, 429)
+
+
+class Progress:
+    """Avancement d'un job envoyé au Worker : POST {step, done, total} sur params["progress_url"] (lien signé), par un
+    fil à part (file bornée, messages dans l'ordre) : un Worker lent ou injoignable ne bloque jamais le calcul, une
+    erreur réseau ne fait jamais échouer le job. Aucun contenu : une étape et des nombres. Sans lien (Worker plus
+    ancien, banc d'essai) : rien n'est envoyé. Même principe que Clip.progress (clip.py).
+    Une chanson n'envoie chaque étape qu'une fois (pas toutes les minutes comme un clip) : un envoi qui échoue est
+    refait après RETRY_S (erreur passagère, 5xx), sauf si un message plus récent attend, qui le remplace (l'ordre est
+    gardé, le calcul n'attend jamais ces essais).
+    Une réponse {"stop": true} (création supprimée) arme self.stop : le job s'arrête au début de l'étape suivante
+    (begin, point de contrôle). Le Worker ne répond qu'au message qui vient d'être envoyé : begin attend sa réponse au
+    plus WAIT_S, et pas du tout si le Worker ne répond plus (envoi précédent en échec, ou en cours depuis plus de
+    WAIT_S) : un Worker injoignable ne donnera pas d'ordre d'arrêt, lu de toute façon au point de contrôle suivant."""
+    WAIT_S = 2.0          # réponse attendue au début d'une étape (ordre d'arrêt du site), au plus
+    CLOSE_S = 3.0         # derniers messages envoyés à la fin du job, au plus
+    RETRY_S = (2.0, 15.0)  # nouveaux essais d'un envoi en échec (délais), si aucun message plus récent n'attend
+
+    def __init__(self, url, post=None, size=32):
+        self.url = url if isinstance(url, str) and url.startswith(("https://", "http://")) else None
+        self.post = post or post_json
+        self.stop = False
+        self._q = queue.Queue(maxsize=size) if self.url else None
+        self._t = None
+        self._lock = threading.Lock()
+        self._seq = 0          # numéro du dernier message mis en file
+        self._tried = 0        # numéro du dernier message dont le premier envoi est fini (réussi ou non)
+        self._failing = False  # le dernier envoi a échoué
+        self._since = None     # début de l'envoi en cours (time.time()), None s'il n'y en a pas
+
+    def send(self, step, done=None, total=None):
+        """Met un message en file (jamais bloquant ; file pleine : message sauté). Renvoie son numéro (0 : rien)."""
+        if self._q is None:
+            return 0
+        body = {"step": step}
+        for k, v in (("done", done), ("total", total)):
+            if v is not None:
+                body[k] = int(v)
+        with self._lock:
+            if self._t is None:
+                self._t = threading.Thread(target=self._loop, daemon=True)
+                self._t.start()
+            try:
+                self._q.put_nowait((self._seq + 1, body))
+            except queue.Full:
+                log("Avancement : file pleine, message sauté")
+                return 0
+            self._seq += 1
+            return self._seq
+
+    def _attempt(self, body):
+        """Un envoi ; True s'il n'y a rien à refaire (réponse reçue, ou erreur qu'un nouvel essai ne corrigera pas)."""
+        self._since = time.time()
+        try:
+            r = self.post(self.url, body)
+        except Exception as e:  # réseau, Worker en panne, lien expiré : le job continue
+            self._failing = True
+            log(f"Avancement non transmis ({type(e).__name__})")
+            return not _retryable(e)
+        finally:
+            self._since = None
+        self._failing = False
+        if isinstance(r, dict) and r.get("stop") is True and not self.stop:
+            log("Le site demande l'arrêt : arrêt propre au début de l'étape suivante")
+            self.stop = True
+        return True
+
+    def _loop(self):
+        item = self._q.get()
+        while item is not _END:
+            seq, body = item
+            done = self._attempt(body)
+            self._tried = seq
+            nxt = None
+            for delay in self.RETRY_S:
+                if done:
+                    break
+                try:
+                    nxt = self._q.get(timeout=delay)  # un message plus récent (ou la fin) remplace celui-ci
+                    break
+                except queue.Empty:
+                    done = self._attempt(body)
+            item = nxt if nxt is not None else self._q.get()
+
+    def _down(self):
+        """Le Worker ne répond plus : dernier envoi en échec, ou envoi en cours depuis plus de WAIT_S."""
+        since = self._since
+        return self._failing or (since is not None and time.time() - since > self.WAIT_S)
+
+    def _wait(self, seq, timeout):
+        """Attend (au plus `timeout` s) le premier envoi du message `seq`, sauf si le Worker ne répond plus."""
+        t_end = time.time() + timeout
+        while self._tried < seq and not self._down() and time.time() < t_end:
+            time.sleep(0.01)
+
+    def begin(self, step, done=None, total=None, wait=None):
+        """Début d'une étape et point de contrôle : message envoyé, réponse attendue au plus `wait` s (WAIT_S ; pas
+        d'attente si le Worker ne répond plus), puis Stopped si le site a demandé l'arrêt (à cette réponse ou à une
+        précédente)."""
+        seq = self.send(step, done, total)
+        if seq:
+            self._wait(seq, self.WAIT_S if wait is None else wait)
+        if self.stop:
+            raise Stopped(step)
+
+    def close(self, timeout=None):
+        """Fin du job : derniers messages envoyés (au plus `timeout` s, CLOSE_S ; rien d'attendu si le Worker ne
+        répond plus), puis fil arrêté (fil « daemon » : un envoi bloqué ne retient jamais la fin du notebook)."""
+        if self._q is None or self._t is None:
+            return
+        self._wait(self._seq, self.CLOSE_S if timeout is None else timeout)
+        with contextlib.suppress(queue.Full):
+            self._q.put_nowait(_END)
+        if not self._down():
+            self._t.join(1)
+
+
 class Job:
     """Accumule le résultat d'un job et l'écrit dans result.json (lu par le Worker)."""
 
@@ -154,6 +303,10 @@ class Job:
         try:
             fn(self)
             self.result["ok"] = not self.result.get("partial", False)
+        except Stopped as e:  # création supprimée : arrêt propre, sans trace d'erreur (ok reste false)
+            log("Arrêt demandé par le site, avant l'étape", e.where)
+            self.result["stopped"] = e.where
+            self.result["error"] = f"Stopped: {e}"
         except Exception as e:  # le Worker lit l'erreur dans result.json
             traceback.print_exc()
             self.result["error"] = f"{type(e).__name__}: {e}"[:2000]

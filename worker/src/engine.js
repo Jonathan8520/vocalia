@@ -334,10 +334,7 @@ export class Engine {
     const cap = this.capacity();
     const laneOf = (j) => (onGpu(j) ? 'gpu' : 'cpu');
     const busy = jobs.filter((j) => j.status === 'running');
-    const leftOf = (j) => {
-      const el = runElapsedS(j, now);
-      return Math.max(60, expectedRunS(j, est[estimateKey(j)] || 600, el) - el);
-    };
+    const leftOf = (j) => runEstimate(j, est[estimateKey(j)] || 600, now).left;
     const slotWait = (j) => {
       const inLane = busy.filter((r) => laneOf(r) === laneOf(j));
       const cpuSongs = busy.filter(isCpuSong);
@@ -364,14 +361,9 @@ export class Engine {
       let shown = total; // durée prévue de la session, pour la barre de progression du site
       let late = false;
       let second = false;
+      let progress = null;
       if (j.status === 'running') {
-        // Temps écoulé depuis le vrai démarrage de la machine (runElapsedS) : une attente dans la file de Kaggle, qui
-        // peut durer des heures, ne doit ni passer la demande « en retard » ni fausser ce qu'il reste.
-        const elapsed = runElapsedS(j, now);
-        shown = expectedRunS(j, total, elapsed);
-        second = shown > total;
-        late = elapsed > shown * 1.15;
-        remaining = Math.max(late ? 300 : 60, shown - elapsed);
+        ({ shown, remaining, late, second, progress } = runEstimate(j, total, now));
       } else remaining = slotWait(j) + ahead[aheadKey(j)] + total + 60;
       // machine : 'running' (le calcul tourne, ou vient de finir), 'waiting' (lancé mais Kaggle ne l'a pas encore
       // démarré, ou refusé faute de place : toutes les sessions GPU du compte sont occupées), null (en file chez nous).
@@ -379,9 +371,14 @@ export class Engine {
       const machine = machineOf(j);
       queue.push({
         jobId: j.id, kind: j.kind, target: j.target, status: j.status, held: false, remainingSeconds: Math.round(remaining), totalSeconds: Math.round(shown),
-        startedAt: j.startedAt || null, machine, waitingCapacity, late, phase: null, progress: null, quotaWait: false, startsAt: null,
+        startedAt: j.startedAt || null, machine, waitingCapacity, late, phase: null, quotaWait: false, startsAt: null,
+        // Chanson : dernière étape envoyée par son notebook ({step, done, total, at}), tant qu'elle est fraîche ; le
+        // site dit où en est la chanson (musique, vérification, paroles synchronisées, dernière touche).
+        progress,
         cpu: !onGpu(j), // session sans GPU : pas d'attente de machine, un retard n'est pas dû à l'affluence
-        second, // chanson sur CPU passée son estimation : une seconde candidate est sans doute en cours
+        // Chanson sur CPU : seconde candidate en cours, annoncée par son notebook (candidate 2 ou plus) ou, sans
+        // avancement, supposée passé CPU_SONG_SECOND_AFTER fois l'estimation (repli d'expectedRunS).
+        second,
       });
       if (j.status === 'pending') ahead[aheadKey(j)] += total;
     }
@@ -796,27 +793,42 @@ export class Engine {
     return this.newLyrics(id);
   }
 
-  // Avancement envoyé par le notebook (POST sur progress_url). Réponse {stop: true} si le clip a été supprimé,
-  // si la session n'est plus suivie (échec déclaré, autre tentative) : le notebook s'arrête alors proprement.
+  // Avancement envoyé par le notebook d'un clip ou d'une chanson (POST sur progress_url). Réponse {stop: true} si la
+  // création a été supprimée, si la session n'est plus suivie (échec déclaré, autre tentative) : le notebook s'arrête
+  // alors proprement (clip : entre deux plans ; chanson : au début de l'étape suivante, song.py).
+  // Écriture dans le stockage seulement si l'avancement change. Chanson : jamais pour un message répété, pour que
+  // progress.at reste le début de l'étape (le reste de la chanson en est compté, voir cpuSongRun).
   async progress(jobId, body) {
     const job = await this.store.get(`j:${jobId}`);
-    if (!job || job.kind !== 'clip' || job.status !== 'running' || job.stop) return { stop: true };
+    if (!job || !PROGRESS_KINDS.includes(job.kind) || job.status !== 'running' || job.stop) return { stop: true };
     const c = await this.store.get(`c:${job.target}`);
     if (!c || c.jobId !== job.id) return { stop: true };
-    const p = cleanProgress(body, this.now());
-    if (p) {
+    const p = cleanProgress(body, this.now(), job.kind);
+    // Chanson : un message sans étape connue est ignoré (il effacerait l'étape en cours, dont le reste est compté).
+    if (p && (job.kind !== 'song' || p.step)) {
       const prev = job.progress;
-      const changed = !prev || prev.done !== p.done || prev.total !== p.total || prev.phase !== p.phase || prev.step !== p.step || p.at - prev.at > 60_000;
+      const changed = !prev || prev.done !== p.done || prev.total !== p.total || prev.phase !== p.phase || prev.step !== p.step
+        || (job.kind === 'clip' && p.at - prev.at > 60_000);
       // kaggle_session_id : identifiant de session Kaggle (facultatif, À VÉRIFIER : aucune API connue ne le donne ;
-      // clip.py ne l'envoie pas). Sans lui, l'arrêt d'un clip supprimé repose sur {stop: true} seul.
+      // clip.py ne l'envoie pas). Sans lui, l'arrêt d'un clip supprimé repose sur {stop: true} seul. Jamais pour une
+      // chanson (cleanProgress) : son notebook exécute du code tiers, qui ne doit pas pouvoir désigner une autre
+      // session du compte à CancelKernelSession (remove).
       const newSession = !!p.sessionId && !job.sessionId;
       if (newSession) job.sessionId = p.sessionId;
       delete p.sessionId;
       // Un avancement reçu prouve que la session tourne : le délai part de là si « RUNNING » n'a pas encore été vu.
       const started = !job.runningAt;
       if (started) job.runningAt = p.at;
+      if (job.kind === 'song' && changed) {
+        // Durée de la musique de la dernière candidate finie (de son message « musique » à celui de ses contrôles) :
+        // la suivante, sur la même machine, en prendra autant (cpuSongRun). Gardée d'une étape à l'autre.
+        const music = prev && prev.step === 'musique' && p.step === 'controles' && prev.done === p.done && Number.isFinite(prev.at)
+          ? Math.round((p.at - prev.at) / 1000) : 0;
+        if (music > 0) p.musicS = music;
+        else if (prev && prev.musicS > 0) p.musicS = prev.musicS;
+      }
       if (changed || newSession || started) {
-        job.progress = p;
+        if (changed || job.kind === 'clip') job.progress = p; // chanson : progress.at reste le début de l'étape
         await this.store.put(`j:${job.id}`, job);
       }
     }
@@ -872,6 +884,12 @@ export class Engine {
     if (full.audio && full.audio.kind === 'url') {
       // Lien signé, créé au lancement : le notebook télécharge le MP3 importé depuis le Worker.
       full.audio = { ...full.audio, url: base + (await signMedia(this.env, full.audio.path, SOURCE_URL_TTL)) };
+    }
+    if (job && job.kind === 'song') {
+      // Avancement et ordre d'arrêt d'une chanson (song.py) : valable le temps de la file d'attente de Kaggle et de
+      // la session (coupée par Kaggle à pushTimeout : 50 min sur GPU, 3 h sur CPU), plus une heure de marge.
+      const ttl = Math.round(pushTimeout(job) + QUEUE_MAX_MS / 1000 + 3600);
+      full.progress_url = base + (await signMedia(this.env, `/api/progress/${job.id}`, ttl));
     }
     if (job && job.kind === 'clip' && params.contract) {
       // Avancement et ordre d'arrêt : valable le temps de la file d'attente et de la session.
@@ -1123,6 +1141,13 @@ export class Engine {
     if (job0.kind === 'clip') return this.finishClip(job0, st, result);
     const job = (await this.store.get(`j:${job0.id}`)) || job0;
     if (job.status !== 'running') return;
+    if (job.stop && !(result && result.ok)) {
+      // Création supprimée pendant le calcul, notebook arrêté au début d'une étape (song.py, result.stopped) : ni
+      // échec ni mesure, et ses paramètres (paroles) ne sont pas gardés, comme pour un clip supprimé.
+      Object.assign(job, { status: 'canceled', finishedAt: this.now() });
+      await this.store.put(`j:${job.id}`, lightJob(job));
+      return;
+    }
     if (!result || !result.ok) {
       const tech = (result && result.error) || st.failure || st.status;
       return this.fail(job, friendlyError(job.kind), tech);
@@ -1648,13 +1673,22 @@ function isPhase1Late(job, result) {
   return !!(job.params && job.params.phase === 1 && result && /échéance de la session atteinte/i.test(String(result.error || '')));
 }
 
-const STEPS = ['demarrage', 'analyse', 'storyboard', 'images', 'animation', 'montage', 'controles'];
-// Corps du POST d'avancement : {phase, step, done, total, rate_s, eta_s} comme clip.py, plus kaggle_session_id
-// facultatif (alias du document de conception : k = done, N = total, rythme = rate_s). Aucun contenu, seulement
-// des nombres et une étape. kaggle_session_id : identifiant entier de la session Kaggle (CancelKernelSession),
-// À VÉRIFIER (aucune API connue ne le donne) ; à ne pas confondre avec session_id de clip.py (identifiant interne
-// hexadécimal écrit dans etat.json), qui est ignoré ici.
-export function cleanProgress(body, now) {
+// Étapes envoyées par chaque sorte de notebook. Chanson (song.py, common.Progress) : début de la musique d'une
+// candidate (done = son numéro à partir de 1, total = nombre maximal de candidates prévu), de ses contrôles (mêmes
+// nombres), des paroles synchronisées, de l'encodage MP3.
+export const SONG_STEPS = ['musique', 'controles', 'synchro', 'encodage'];
+const STEPS = {
+  clip: ['demarrage', 'analyse', 'storyboard', 'images', 'animation', 'montage', 'controles'],
+  song: SONG_STEPS,
+};
+const PROGRESS_KINDS = Object.keys(STEPS);
+// Corps du POST d'avancement : {phase, step, done, total, rate_s, eta_s} comme clip.py ({step, done, total} pour une
+// chanson), plus kaggle_session_id facultatif (alias du document de conception : k = done, N = total, rythme =
+// rate_s). Aucun contenu, seulement des nombres et une étape connue de cette sorte de job (kind). kaggle_session_id
+// (clip seulement) : identifiant entier de la session Kaggle (CancelKernelSession), À VÉRIFIER (aucune API connue ne le
+// donne) ; à ne pas confondre avec session_id de clip.py (identifiant interne hexadécimal écrit dans etat.json), qui
+// est ignoré ici.
+export function cleanProgress(body, now, kind = 'clip') {
   if (!body || typeof body !== 'object') return null;
   const int = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : null);
   const real = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? Math.round(v) : null);
@@ -1664,12 +1698,12 @@ export function cleanProgress(body, now) {
   const sid = body.kaggle_session_id;
   return {
     phase: body.phase === 1 || body.phase === 2 ? body.phase : null,
-    step: oneOf(body.step, STEPS, null),
+    step: oneOf(body.step, STEPS[kind] || [], null),
     done, total,
     rateS: real(body.rate_s ?? body.rythme, 0, 36_000),
     etaS: real(body.eta_s, 0, 43_200),
     at: now,
-    sessionId: Number.isSafeInteger(sid) && sid > 0 ? sid : null,
+    sessionId: kind === 'clip' && Number.isSafeInteger(sid) && sid > 0 ? sid : null, // clip seulement (progress)
   };
 }
 
@@ -1793,8 +1827,86 @@ const runElapsedS = (j, now) => (j.runningAt ? (now - j.runningAt) / 1000 + STAR
 // premier coup (learn la ramène à cela) ; passé ce temps, le notebook en fait sans doute une seconde (la première a
 // échoué aux contrôles), soit cpuSongSecond fois plus en tout. On l'annonce au lieu de déclarer la demande en retard,
 // passé une marge (CPU_SONG_SECOND_AFTER) : jusque-là, c'est une candidate un peu plus lente que la moyenne.
+// Repli quand le notebook n'envoie pas d'avancement (ancien pipeline, POST perdus) ; sinon cpuSongRun fait foi.
 const expectedRunS = (j, total, elapsed) =>
   (isCpuSong(j) && elapsed > total * CPU_SONG_SECOND_AFTER ? total * cpuSongSecond(j) : total);
+
+// Chanson sur CPU : part de la session qui reste au début de chaque étape d'après la musique, mesurée sur trois
+// sessions (contrôles + paroles synchronisées + MP3 : 444 + 350 + 30 s sur 3 657 s, 600 + 478 + 31 s sur 4 717 s,
+// 552 + 161 + 25 s sur 2 853 s, soit 22,5 %, 23,5 % et 25,9 % ; paroles synchronisées + MP3 : 10,4 %, 10,8 % et
+// 6,5 % ; MP3 : 0,8 %, 0,7 % et 0,9 %) : la plus haute des trois, arrondie au-dessus, appliquée à l'estimation apprise.
+const CPU_SONG_TAIL = { controles: 0.26, synchro: 0.11, encodage: 0.01 };
+const SONG_NEXT_STEP = { controles: 'synchro', synchro: 'encodage' }; // étape suivante (point d'arrêt, song.py)
+
+// Dernier avancement d'une chanson en cours (song.py), s'il est frais : envoyé pendant cette session (remis à null à
+// chaque lancement). Seuls les contrôles d'une candidate qui peut encore être suivie d'une autre (done < total)
+// périment, passé deux fois la part prévue de leur étape (20 min au moins) : un message « musique » de la candidate
+// suivante a pu se perdre, null et repli d'expectedRunS. Les autres étapes ne périment jamais : la musique d'une
+// candidate 1 très lente ne doit pas redevenir une « seconde candidate » supposée, et après la musique de la dernière
+// candidate possible (contrôles de la dernière, paroles synchronisées, MP3) aucune candidate ne peut plus commencer :
+// le repli, qui en supposerait une, serait faux (revue du 2026-12-06). Une étape trop longue (Whisper qui boucle,
+// result.json relu plus tard) est annoncée « en retard » par cpuSongRun, jamais comme une musique refaite.
+function songProgress(j, total, now) {
+  const p = j.kind === 'song' ? j.progress : null;
+  if (!p || !SONG_STEPS.includes(p.step) || !Number.isFinite(p.at)) return null;
+  const done = Number.isInteger(p.done) ? p.done : null;
+  const all = Number.isInteger(p.total) ? p.total : null;
+  const more = p.step === 'controles' && !(done !== null && all !== null && done >= all);
+  const age = Math.max(0, (now - p.at) / 1000);
+  if (more && age > Math.max(STALE_PROGRESS_MS / 1000, 2 * CPU_SONG_TAIL.controles * total)) return null;
+  return { step: p.step, done, total: all, at: p.at };
+}
+
+// Chanson sur CPU avec un avancement frais (songProgress) : il fait foi.
+// - Musique de la candidate 1 : jamais de seconde candidate annoncée, même passé l'estimation ; candidate 2 ou plus :
+//   seconde candidate, cpuSongSecond fois l'estimation, et pas moins que son début plus la musique de la candidate
+//   précédente sur la même machine (musicS, mesurée par progress) plus la suite : une machine lente l'est pour les
+//   deux. Contrôles, paroles synchronisées et MP3 restent à faire : jamais moins que leur part
+//   (CPU_SONG_TAIL.controles de l'estimation). « En retard » dès que la fin ainsi prévue dépasse 1,15 fois la durée
+//   prévue (comme sur GPU), au lieu de garder le même reste figé tant que la musique dure.
+// - Contrôles, paroles synchronisées, MP3 : part de l'estimation qui reste au début de l'étape (CPU_SONG_TAIL) moins
+//   le temps déjà passé dans l'étape, une minute au moins ; « en retard » si l'étape dure nettement plus que prévu.
+// left : délai avant que sa place se libère ; chanson supprimée (stop) : fin de l'étape en cours, le notebook
+// s'arrêtant au début de la suivante.
+function cpuSongRun(j, p, total, elapsed, now, musicS) {
+  const since = Math.max(0, (now - p.at) / 1000);
+  const tail = (step) => (CPU_SONG_TAIL[step] || 0) * total;
+  const second = (p.step === 'musique' || p.step === 'controles') && p.done >= 2;
+  let rest;
+  let late;
+  let stopRest;
+  let shown;
+  if (p.step === 'musique') {
+    let expected = second ? total * cpuSongSecond(j) : total;
+    if (second && musicS > 0) expected = Math.max(expected, elapsed - since + musicS + tail('controles'));
+    rest = Math.max(expected - elapsed, tail('controles'));
+    late = elapsed + rest > expected * 1.15;
+    stopRest = expected - tail('controles') - elapsed;
+    shown = expected;
+  } else {
+    const t = tail(p.step);
+    late = since > Math.max(1.15 * t, t + 300);
+    rest = t - since;
+    stopRest = t - tail(SONG_NEXT_STEP[p.step]) - since;
+    shown = 0;
+  }
+  const remaining = Math.max(late ? 300 : 60, rest);
+  return { shown: Math.max(shown, elapsed + remaining), remaining, late, second, left: Math.max(60, j.stop ? stopRest : rest) };
+}
+
+// Demande de paroles ou de chanson en cours : durée prévue de la session (shown, barre du site), reste, retard,
+// seconde candidate (chanson sur CPU), avancement frais d'une chanson, et left (attente des demandes en file derrière
+// elle). Temps écoulé depuis le vrai démarrage de la machine (runElapsedS) : une attente dans la file de Kaggle, qui
+// peut durer des heures, ne doit ni passer la demande « en retard » ni fausser ce qu'il reste. Chanson sur GPU :
+// l'avancement ne sert qu'à dire l'étape (parts mesurées sur CPU seulement).
+function runEstimate(j, total, now) {
+  const elapsed = runElapsedS(j, now);
+  const progress = songProgress(j, total, now);
+  if (progress && isCpuSong(j)) return { ...cpuSongRun(j, progress, total, elapsed, now, j.progress.musicS), progress };
+  const shown = expectedRunS(j, total, elapsed);
+  const late = elapsed > shown * 1.15;
+  return { shown, remaining: Math.max(late ? 300 : 60, shown - elapsed), late, second: shown > total, progress, left: Math.max(60, shown - elapsed) };
+}
 
 // Moteurs de paroles sur CPU connus du notebook (lyrics._engine).
 export const CPU_LYRICS_ENGINES = ['ministral-cpu', 'gemma4-cpu'];
