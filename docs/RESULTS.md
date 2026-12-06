@@ -324,6 +324,7 @@ But : savoir si une partie du travail peut éviter la file d'attente des T4 (B5)
   - M4 : le pipeline de clip est écrit et testé sur CPU (420 tests du pipeline, quatre revues adversariales). Le premier clip de 30 s attend une T4 depuis 06:04 UTC (plus de 4 h). Il tourne sur la version fc10ba3, sans les correctifs 2a5d0d6 à 272b694, qui portent sur des cas rares.
   - M8 : historique git vérifié, README mis à jour.
 - **Chansons courtes sur CPU (D21)** : en production (`SONG_CPU = "courte"`). Première chanson de test tuée faute de mémoire vive, corrigé (ACE-Step libéré avant les paroles synchronisées). Second essai : **28 min 47 s du clic à « prête »**, sans attente de machine, rappel Whisper 0,94. Le banc de 3 min sur CPU est en cours.
+- **Hébreu complet (D22)** : Gemma 4 26B-A4B sur CPU remplace Ministral pour les chansons entièrement en hébreu : meilleur texte 9 fois sur 9 au jury à l'aveugle, notes ~5,6 sur 10 contre ~2,1, et 4,7 jetons/s. Ses mots dans une autre écriture (arabe, coréen, thaï) sont empêchés par une garde d'écriture pendant la génération, et refusés par les contrôles. Une traduction française littérale, faite après coup, est à l'essai.
 - **Prononciation du ח** : le banc `pron_bench` a tranché pour la graphie chantée « kh » (D18) ; « r », la valeur provisoire, était la pire. Écoute de Jonathan facultative.
 - **Mesures clés** :
   - paroles sur CPU en ~8 min du clic au résultat ;
@@ -341,5 +342,5 @@ But : savoir si une partie du travail peut éviter la file d'attente des T4 (B5)
   2. chanson de 3 min sur CPU : la passer sur CPU si elle y prend nettement moins que les attentes de T4 ;
   3. tester un clip depuis le site, puis ouvrir les clips ;
   4. M5 (clip de 3 min) ;
-  5. banc Qwen3 de l'hébreu pour finir M2 ;
+  5. hébreu : jury de la traduction littérale, puis première vraie demande avec Gemma 4 (temps et contrôles) ;
   6. surveiller la qualité des paroles sur CPU sur les premières vraies demandes.
