@@ -502,34 +502,68 @@ class MinistralCpu(Ministral):
                                 "finish": getattr(self, "finish", None)}
 
 
+def _piece(llm, i):
+    """Octets du jeton i, et s'il a fallu les relire. Llama.detokenize lit chaque jeton dans un tampon fixe de 32 octets
+    et rend b"" au-delà (llama-cpp-python 0.3.38, _internals.LlamaModel.detokenize) : 379 jetons de Gemma 4, presque
+    tous en bengali, devanagari ou tamoul. Ils sont relus avec llama_token_to_piece et un tampon à leur taille. Un jeton
+    spécial (fin de tour...) reste vide."""
+    b = llm.detokenize([i])
+    if b:
+        return b, False
+    try:
+        import ctypes
+        import llama_cpp
+        vocab = llm._model.vocab
+    except (ImportError, AttributeError):
+        return b, False
+    size = 64
+    for _ in range(3):
+        buf = ctypes.create_string_buffer(size)
+        n = llama_cpp.llama_token_to_piece(vocab, i, buf, size, 0, False)
+        if n >= 0:
+            return buf.raw[:n], n > 0
+        if -n <= size:
+            break
+        size = -n
+    return b"", False
+
+
 class ScriptGuard:
     """Garde d'écriture pour llama.cpp (Gemma 4 en hébreu, D22) : processeur de logits qui interdit
     - tout jeton contenant une lettre ni latine ni hébraïque (arabe, coréen, thaï, cyrillique...) ;
-    - juste après un jeton qui finit par une lettre hébraïque, tout jeton qui commence par une lettre latine (fragment
-      collé dans un mot : « סמingly »). Un mot latin séparé garde son espace en tête (« ␣Biscuit ») et reste permis.
+    - à la jonction de deux jetons sans espace, le passage d'une écriture à l'autre dans un mot : un jeton qui commence
+      par une lettre latine juste après une lettre hébraïque (« סמingly »), et un jeton qui commence par une lettre
+      hébraïque juste après une lettre latine (« selfieים »). Un mot séparé garde son espace en tête (« ␣Biscuit »)
+      et reste permis.
     Vus sur Gemma 4 le 2026-12-06 : 4 textes en hébreu sur 6 avaient un tel accident. Masques calculés une fois depuis le
-    vocabulaire du modèle chargé (~0,6 s pour 262 144 jetons, mesuré en local). Un jeton qui n'est qu'un morceau d'un
-    caractère (octets UTF-8 incomplets) n'est jamais interdit."""
+    vocabulaire du modèle chargé (~2 s pour 262 144 jetons, mesuré). Un jeton qui n'est qu'un morceau d'un caractère
+    (octets UTF-8 incomplets) n'est jamais interdit ; un jeton long est relu en entier (_piece)."""
 
     def __init__(self, llm):
         import numpy as np
         t0 = time.time()
         n = int(llm.n_vocab())
-        self.other, self.latin_start, self.he_end = (np.zeros(n, dtype=bool) for _ in range(3))
-        partial = 0
+        masks = [np.zeros(n, dtype=bool) for _ in range(5)]
+        self.other, self.latin_start, self.latin_end, self.he_start, self.he_end = masks
+        partial = reread = 0
         for i in range(n):
+            b, again = _piece(llm, i)
+            reread += again
             try:
-                s = llm.detokenize([i]).decode("utf-8")
+                s = b.decode("utf-8")
             except UnicodeDecodeError:
                 partial += 1
                 continue
-            scripts = {letter_script(c) for c in s if c.isalpha()}
-            self.other[i] = "other" in scripts
-            self.latin_start[i] = bool(s) and s[0].isalpha() and letter_script(s[0]) == "latin"
-            self.he_end[i] = bool(s) and s[-1].isalpha() and letter_script(s[-1]) == "he"
+            self.other[i] = any(c.isalpha() and letter_script(c) == "other" for c in s)
+            first = letter_script(s[0]) if s and s[0].isalpha() else None
+            last = letter_script(s[-1]) if s and s[-1].isalpha() else None
+            self.latin_start[i], self.he_start[i] = first == "latin", first == "he"
+            self.latin_end[i], self.he_end[i] = last == "latin", last == "he"
         self.mismatch = 0  # appels où le tableau de logits n'a pas la taille du vocabulaire (garde inactive)
         self.stats = {"vocab": n, "other": int(self.other.sum()), "latin_start": int(self.latin_start.sum()),
-                      "he_end": int(self.he_end.sum()), "partial": partial, "seconds": round(time.time() - t0, 1)}
+                      "latin_end": int(self.latin_end.sum()), "he_start": int(self.he_start.sum()),
+                      "he_end": int(self.he_end.sum()), "partial": partial, "long": reread,
+                      "seconds": round(time.time() - t0, 1)}
         log("Garde d'écriture :", self.stats)
 
     def __call__(self, input_ids, scores):
@@ -537,6 +571,14 @@ class ScriptGuard:
         if len(scores) != len(self.other):
             self.mismatch += 1
             return scores
+        scores[self.other] = -np.inf
+        last = int(input_ids[-1]) if len(input_ids) else -1
+        if 0 <= last < len(self.other):
+            if self.he_end[last]:
+                scores[self.latin_start] = -np.inf
+            if self.latin_end[last]:
+                scores[self.he_start] = -np.inf
+        return scores
         scores[self.other] = -np.inf
         if len(input_ids) and 0 <= int(input_ids[-1]) < len(self.he_end) and self.he_end[int(input_ids[-1])]:
             scores[self.latin_start] = -np.inf
@@ -642,29 +684,54 @@ LITERAL_SYSTEM = (
     "littéralement possible, pour une personne qui ne lit pas l'hébreu et veut savoir ce qui sera vraiment chanté. "
     "N'embellis rien, ne corrige rien, n'ajoute rien, ne complète pas avec ce que la chanson devrait dire. "
     "Si un vers est incorrect, n'a pas de sens ou contient un mot qui n'existe pas, traduis ce que disent vraiment ses "
-    "mots et termine la ligne par « (?) ». Garde les balises entre crochets ([Verse 1], [Chorus]...) telles quelles et "
+    "mots et termine la ligne par « (?) ». Les prénoms ne se traduisent pas : transcris-les en lettres latines "
+    "(שירה → Shira, יעקב → Yaakov). Garde les balises entre crochets ([Verse 1], [Chorus]...) telles quelles et "
     "écris exactement une ligne de traduction par ligne de paroles. Réponds seulement avec la traduction.")
 
 
-def translate_literal(engine, lyrics, temperature=0.2):
-    """Traduction française littérale de paroles en hébreu (voir LITERAL_SYSTEM). Renvoie (texte, stats) ; texte vide
-    si la réponse n'a pas la forme attendue (une ligne par vers, balises gardées)."""
-    text, stats = engine.generate(LITERAL_SYSTEM, lyrics.strip(), temperature=temperature,
-                                  max_new_tokens=min(2400, 60 + 30 * len(lyrics.splitlines())))
+def _translation_lines(text):
+    """Lignes non vides d'une traduction, nettoyées (réflexion, bloc de code, en-tête « TRADUCTION: », gras)."""
     text = re.sub(r"^\s*(?:<think>.*?</think>|<\|channel>thought.*?<channel\|>)\s*", "",
                   INVISIBLE.sub("", text.replace("\r\n", "\n")), flags=re.S).strip()
     text = re.sub(r"^```[a-z]*\n|\n```$", "", text).strip()
     text = re.sub(r"^\**\s*TRADUCTION\s*\**\s*:[ \t]*\n?", "", text, flags=re.I)
     text = normalize_tags(re.sub(r"\*\*|__", "", text)).strip()
-    src = [l.strip() for l in lyrics.strip().splitlines() if l.strip()]
-    got = [l.strip() for l in text.splitlines() if l.strip()]
-    tags = lambda ls: [l for l in ls if l.startswith("[")]
-    stats = {**stats, "lines": len(got), "lines_expected": len(src), "doubtful": sum(l.endswith("(?)") for l in got)}
-    if len(got) != len(src) or tags(got) != tags(src):
-        log("Traduction littérale écartée (forme) :", stats)
-        return "", stats
-    return text[:4000], stats
+    return [l.strip() for l in text.splitlines() if l.strip()]
 
+
+def _align_translation(src, got):
+    """Vers traduits alignés sur la source : même nombre de lignes, une balise en face de chaque balise (remise telle
+    que dans la source : « [Refrain] » redevient « [Chorus] »). None si la forme ne correspond pas."""
+    if len(got) != len(src):
+        return None
+    out = []
+    for a, b in zip(src, got):
+        if a.startswith("[") != b.startswith("["):
+            return None
+        out.append(a if a.startswith("[") else b)
+    return out
+
+
+def translate_literal(engine, lyrics, temperature=0.2, tries=2):
+    """Traduction française littérale de paroles en hébreu (voir LITERAL_SYSTEM). Renvoie (texte, stats) ; texte vide
+    si aucune réponse n'a la forme attendue (une ligne par vers, balises à leur place). Mise en page (lignes vides) de
+    la source. Second essai un peu plus libre si le premier n'a pas la forme (la graine change à chaque appel) : 2
+    réponses sur 12 écartées au banc du 2026-12-06 (une ligne de trop, une balise)."""
+    src_lines = lyrics.strip().splitlines()
+    src = [l.strip() for l in src_lines if l.strip()]
+    stats = {}
+    for i in range(max(1, tries)):
+        text, stats = engine.generate(LITERAL_SYSTEM, lyrics.strip(), temperature=round(temperature + 0.15 * i, 2),
+                                      max_new_tokens=min(2400, 60 + 30 * len(src_lines)))
+        got = _translation_lines(text)
+        stats = {**stats, "lines": len(got), "lines_expected": len(src), "doubtful": sum(l.endswith("(?)") for l in got),
+                 "tries": i + 1}
+        aligned = _align_translation(src, got)
+        if aligned is not None:
+            it = iter(aligned)
+            return "\n".join(next(it) if l.strip() else "" for l in src_lines)[:4000], stats
+        log("Traduction littérale écartée (forme) :", stats)
+    return "", stats
 
 def _engine(name):
     return {"acestep": AceStepLM, "qwen3": Qwen3, "ministral-cpu": MinistralCpu,
@@ -747,6 +814,21 @@ def run(job):
     job.result["qa"] = {"metrics": m, "verdict": v, "attempts": attempts}
     job.result["meta"].update({"title": r.get("title") or "", "lyrics": r["lyrics"], "caption": cap,
                                "bpm": r.get("bpm"), "keyscale": r.get("keyscale"), "vram_pic_go": peak_vram_gb()})
+    # Chanson entièrement en hébreu : traduction littérale faite après coup, sans la demande (D22, jury à l'aveugle du
+    # 2026-12-06 : 20 comparaisons gagnées sur 20 ; celle écrite avec les paroles embellit et masque les vers fautifs).
+    # Celle d'origine reste en secours si la traduction littérale n'a pas la forme attendue.
+    if language_of(p) == "he" and r["lyrics"].strip() and hasattr(engine, "generate"):
+        job.start("traduction")
+        try:
+            text, tstats = translate_literal(engine, r["lyrics"])
+        except Exception as e:  # la traduction est un plus : jamais une raison de perdre les paroles
+            log("Traduction littérale impossible :", repr(e)[:300])
+            text, tstats = "", {"error": f"{type(e).__name__}: {e}"[:300]}
+        job.stop("traduction")
+        job.result["meta"]["translation_kind"] = "litterale" if text else ("origine" if r.get("translation") else None)
+        job.result["meta"]["translation_stats"] = tstats
+        if text:
+            r["translation"] = text
     # Chanson en hébreu : traduction française à montrer sous les paroles ; mélange : expressions utilisées.
     if r.get("translation"):
         job.result["meta"]["translation"] = r["translation"]

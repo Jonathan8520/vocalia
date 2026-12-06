@@ -22,8 +22,9 @@ export const DEFAULT_ESTIMATES = {
   // vocalia-dev-paroles-cpu : 3,4 jetons/s), une réécriture de temps en temps.
   'lyrics:cpu': 420,
   // Paroles entièrement en hébreu, écrites par Gemma 4 26B-A4B sur CPU (D22) : 14,4 Go de poids à lire (~100 s de
-  // chargement), 170 à 235 s d'écriture pour une chanson de 3 min (banc vocalia-dev-paroles-he-gemma4-cpu, 4,7 jetons/s).
-  'lyrics:cpu:he': 600,
+  // chargement), 170 à 235 s d'écriture pour une chanson de 3 min (banc vocalia-dev-paroles-he-gemma4-cpu, 4,7 jetons/s),
+  // puis 26 à 95 s de traduction littérale (banc vocalia-dev-trad-gemma4-cpu, 8,3 jetons/s).
+  'lyrics:cpu:he': 690,
   'song:courte': 480,
   'song:standard': 840, // 3 min, 2 candidates en lots successifs sur T4 (11 à 13 min attendues, à affiner par la mesure)
   // Chansons sur CPU (SONG_CPU, D21) : session Kaggle sans GPU, démarrage immédiat (banc vocalia-dev-chanson-cpu :
@@ -325,7 +326,10 @@ export class Engine {
     const cap = this.capacity();
     const laneOf = (j) => (onGpu(j) ? 'gpu' : 'cpu');
     const busy = jobs.filter((j) => j.status === 'running');
-    const leftOf = (j) => Math.max(60, (est[estimateKey(j)] || 600) - (j.runningAt ? (now - j.runningAt) / 1000 + START_OVERHEAD_S : 0));
+    const leftOf = (j) => {
+      const el = runElapsedS(j, now);
+      return Math.max(60, expectedRunS(j, est[estimateKey(j)] || 600, el) - el);
+    };
     const slotWait = (j) => {
       const inLane = busy.filter((r) => laneOf(r) === laneOf(j));
       const cpuSongs = busy.filter(isCpuSong);
@@ -349,27 +353,27 @@ export class Engine {
       }
       const total = est[estimateKey(j)] || 600;
       let remaining;
+      let shown = total; // durée prévue de la session, pour la barre de progression du site
       let late = false;
+      let second = false;
       if (j.status === 'running') {
-        // Temps écoulé depuis le vrai démarrage de la machine (plus son démarrage, compté dans l'estimation) : une
-        // attente dans la file de Kaggle, qui peut durer des heures, ne doit ni passer la demande « en retard » ni
-        // fausser ce qu'il reste une fois la machine partie.
-        const elapsed = j.runningAt ? (now - j.runningAt) / 1000 + START_OVERHEAD_S : 0;
-        // Chanson sur CPU (D21) : l'estimation apprise est celle d'une candidate réussie du premier coup ; passé ce
-        // temps, le notebook en fait sans doute une seconde (la première a échoué aux contrôles), soit
-        // CPU_SONG_SECOND fois plus en tout. On l'annonce au lieu de déclarer la demande en retard.
-        const expected = isCpuSong(j) && elapsed > total ? total * CPU_SONG_SECOND : total;
-        late = elapsed > expected * 1.15;
-        remaining = Math.max(late ? 300 : 60, expected - elapsed);
+        // Temps écoulé depuis le vrai démarrage de la machine (runElapsedS) : une attente dans la file de Kaggle, qui
+        // peut durer des heures, ne doit ni passer la demande « en retard » ni fausser ce qu'il reste.
+        const elapsed = runElapsedS(j, now);
+        shown = expectedRunS(j, total, elapsed);
+        second = shown > total;
+        late = elapsed > shown * 1.15;
+        remaining = Math.max(late ? 300 : 60, shown - elapsed);
       } else remaining = slotWait(j) + ahead[aheadKey(j)] + total + 60;
       // machine : 'running' (le calcul tourne, ou vient de finir), 'waiting' (lancé mais Kaggle ne l'a pas encore
       // démarré, ou refusé faute de place : toutes les sessions GPU du compte sont occupées), null (en file chez nous).
       const waitingCapacity = machinesBusy(j, now);
       const machine = machineOf(j);
       queue.push({
-        jobId: j.id, kind: j.kind, target: j.target, status: j.status, held: false, remainingSeconds: Math.round(remaining), totalSeconds: total,
+        jobId: j.id, kind: j.kind, target: j.target, status: j.status, held: false, remainingSeconds: Math.round(remaining), totalSeconds: Math.round(shown),
         startedAt: j.startedAt || null, machine, waitingCapacity, late, phase: null, progress: null, quotaWait: false, startsAt: null,
         cpu: !onGpu(j), // session sans GPU : pas d'attente de machine, un retard n'est pas dû à l'affluence
+        second, // chanson sur CPU passée son estimation : une seconde candidate est sans doute en cours
       });
       if (j.status === 'pending') ahead[aheadKey(j)] += total;
     }
@@ -1362,9 +1366,13 @@ export class Engine {
     const est = (await this.store.get('meta:estimates')) || {};
     // Mesuré depuis le vrai démarrage (runningAt) : l'attente dans la file de Kaggle n'est pas du calcul. Sans
     // runningAt (session finie entre deux passages), depuis le lancement.
-    const measured = job.runningAt
+    let measured = job.runningAt
       ? (job.finishedAt - job.runningAt) / 1000 + START_OVERHEAD_S
       : (job.finishedAt - job.startedAt) / 1000 + 30;
+    // Chanson sur CPU faite en plusieurs candidates (la première a échoué aux contrôles) : ramenée à une seule, pour
+    // que l'estimation reste celle d'une réussite du premier coup (expectedRunS y ajoute la seconde au besoin).
+    const n = isCpuSong(job) ? Number(job.result && job.result.qa && job.result.qa.candidates) || 1 : 1;
+    if (n > 1) measured /= 1 + (CPU_SONG_SECOND - 1) * (n - 1);
     const prev = est[key] || DEFAULT_ESTIMATES[key] || measured;
     est[key] = Math.round(prev * 0.6 + measured * 0.4);
     await this.store.put('meta:estimates', est);
@@ -1754,6 +1762,14 @@ export function estimateKey(job) {
   return `${job.kind}:${job.variant || 'standard'}${onGpu(job) ? '' : ':cpu'}`;
 }
 
+// Temps de calcul d'un job en cours depuis le vrai démarrage de la machine (plus son démarrage, compté dans
+// l'estimation) ; 0 tant que Kaggle ne l'a pas démarré.
+const runElapsedS = (j, now) => (j.runningAt ? (now - j.runningAt) / 1000 + START_OVERHEAD_S : 0);
+// Durée prévue d'un job en cours. Chanson sur CPU (D21) : l'estimation apprise est celle d'une candidate réussie du
+// premier coup (learn la ramène à cela) ; passé ce temps, le notebook en fait sans doute une seconde (la première a
+// échoué aux contrôles), soit CPU_SONG_SECOND fois plus en tout. On l'annonce au lieu de déclarer la demande en retard.
+const expectedRunS = (j, total, elapsed) => (isCpuSong(j) && elapsed > total ? total * CPU_SONG_SECOND : total);
+
 // Moteurs de paroles sur CPU connus du notebook (lyrics._engine).
 export const CPU_LYRICS_ENGINES = ['ministral-cpu', 'gemma4-cpu'];
 
@@ -1786,6 +1802,8 @@ function summarizeQa(qa) {
     issues: chosen.verdict ? chosen.verdict.issues : [],
     recall: chosen.intelligibility ? chosen.intelligibility.recall : null,
     durationS: chosen.signal ? chosen.signal.duration_s : null,
+    // Candidates générées (chanson) : sur CPU, plus d'une veut dire une seconde musique (learn).
+    ...(Array.isArray(qa.candidates) ? { candidates: qa.candidates.length } : {}),
   };
 }
 

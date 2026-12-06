@@ -209,6 +209,13 @@ class Hebrew(unittest.TestCase):
         self.assertEqual(lm.analyze(HE_SONG.replace("[Chorus]", "[Chorus]\nעם Biscuit בדרך", 1), "he")["stray_words"], [])
         self.assertEqual(lm.analyze(FR_STANDARD + "\nŒuvre, cœur, déjà, Straße, señora", "fr")["stray_words"], [])
         self.assertEqual(lm.analyze("[Verse]\nגַּם זוּ לְטוֹבָה", "he")["stray_words"], [])
+        # Signes sans écriture propre (revue du 2026-12-06) : indicateurs ordinaux, lettres modificatives, exposants.
+        for ok in ("Feliz 80º aniversário", "A 1ª vez que te vi", "Le 1ᵉʳ janvier", "Inshaʾallah", "Lʼamour",
+                   "Dix m² de jardin", "Henri Ⅱ et ½ gâteau"):
+            self.assertEqual(lm.stray_words([ok]), [], ok)
+        # Une vraie écriture étrangère, même en lettre modificative, reste signalée ; suffixe hébreu collé aussi.
+        self.assertEqual(lm.stray_words(["Привет", "selfieים", "аᵸ"]), ["привет", "selfieים", "аᵸ"])
+        self.assertEqual([lm.letter_script(c) for c in "aשº²ж"], ["latin", "he", "neutral", "neutral", "other"])
 
     def test_hebrew_syllables(self):
         for word, n in (("שלום", 2), ("אמא", 2), ("לטובה", 3), ("גם", 1), ("אהבה", 3), ("ירושלים", 4)):

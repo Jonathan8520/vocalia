@@ -689,7 +689,7 @@ class SongRunTests(unittest.TestCase):
             import copy
             self.saved = copy.deepcopy(self.result)
 
-    def run_standard(self, gpu=None, peaks=None, gpus=2, fails=(), plan=None, extra=None):
+    def run_standard(self, gpu=None, peaks=None, gpus=2, fails=(), plan=None, extra=None, transcribers=None):
         """Chanson standard, 2 candidates, graine 42 ; gpu : FakeCuda du GPU du DiT (sinon pas de CUDA) ; gpus : nombre
         de GPU vus par song (0 : session Kaggle sans GPU) ; fails : graines dont la candidate échoue aux contrôles ;
         plan : comportement de chaque appel d'ACE-Step (FakeAceStep)."""
@@ -728,7 +728,7 @@ class SongRunTests(unittest.TestCase):
                         "keep_candidates": True, **(extra or {})})
         dit_gpu = (lambda h: (gpu, 0)) if gpu is not None else REAL_DIT_GPU
         self.load = mock.Mock(return_value=(dit, "llm"))
-        self.transcriber = mock.Mock(return_value=types.SimpleNamespace(source="t"))
+        self.transcriber = mock.Mock(return_value=types.SimpleNamespace(source="t"), side_effect=transcribers)
         with tempfile.TemporaryDirectory() as work, mock.patch.dict(sys.modules, pkgs), \
                 mock.patch.multiple(song, WORK=work, TMP=work, log=mock.DEFAULT, gpu_report=mock.DEFAULT,
                                     peak_vram_gb=mock.Mock(return_value=peaks or {"cuda:0": 13.6}), full_report=report,
@@ -823,6 +823,16 @@ class SongRunTests(unittest.TestCase):
         saved = self.saved_before_sync[0]
         self.assertEqual((saved["meta"]["batches"]["calls"], saved["meta"]["batches"]["sequential"]), (2, True))
         self.assertEqual(saved["meta"]["cpu"]["liberes"], ["lm", "model"])
+
+    def test_sans_gpu_whisper_impossible_a_recharger(self):
+        # Revue du 2026-12-06 : la vraie cause (mémoire, cache) va dans qa.lyrics_sync, pas une AttributeError sur None.
+        job, _, files = self.run_standard(gpus=0, peaks={}, fails=(42,), plan={1: "raise"},
+                                          transcribers=[types.SimpleNamespace(source="t"), MemoryError("plus de place")])
+        self.assertEqual(self.sync_tr, [])  # pas d'appel à sync_lyrics sans Whisper
+        self.assertEqual(job.result["qa"]["lyrics_sync"], {"error": "Whisper indisponible : MemoryError: plus de place",
+                                                           "seconds": 0.0})
+        self.assertIsNone(job.result["meta"]["lyrics_timing"])  # paroles fixes sur le site
+        self.assertEqual(files, ["chanson.mp3"])  # la chanson est livrée quand même
 
     def test_sans_gpu_toutes_les_candidates_pour_le_banc(self):
         # all_candidates (banc d'essai) : la seconde est faite même si la première passe les contrôles.

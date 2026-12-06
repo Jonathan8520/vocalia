@@ -18,8 +18,21 @@ LOADS = []
 SEEDS = []
 PROMPTS = []
 # Petit vocabulaire pour la garde d'écriture : vide (jeton spécial), latin, hébreu, retour à la ligne, fragment latin,
-# arabe, octet isolé d'une lettre hébraïque (morceau de caractère).
-VOCAB = [b"", "TITRE:".encode(), " שיר".encode(), b"\n", b"ingly", " بكل".encode(), b"\xd7", " Biscuit".encode()]
+# arabe, octet isolé d'une lettre hébraïque (morceau de caractère), mot latin, suffixe hébreu collé (« ים »), et un
+# jeton de plus de 32 octets (bengali) que Llama.detokenize rend vide comme llama-cpp-python 0.3.38 : relu en entier
+# par llama_token_to_piece (LONG).
+VOCAB = [b"", "TITRE:".encode(), " שיר".encode(), b"\n", b"ingly", " بكل".encode(), b"\xd7", " Biscuit".encode(),
+         "ים".encode(), b""]
+LONG = {9: " প্রধানমন্ত্রী".encode()}
+
+
+def fake_token_to_piece(vocab, token, buf, length, lstrip, special):
+    import ctypes
+    data = LONG.get(token, VOCAB[token])
+    if len(data) > length:
+        return -len(data)
+    ctypes.memmove(buf, data, len(data))
+    return len(data)
 
 
 class FakeLPL(list):
@@ -34,6 +47,7 @@ class FakeLlama:
         LOADS.append(n_threads)
         self.threads = n_threads
         self.metadata = {}
+        self._model = types.SimpleNamespace(vocab=object())
 
     def tokenize(self, b):
         return b.split()
@@ -63,6 +77,8 @@ class FakeLlama:
             lp = kw["logits_processor"]
             PROMPTS[-1]["after_hebrew"] = list(lp(np.array([1, 2], dtype=np.intc), np.zeros(len(VOCAB), np.single)))
             PROMPTS[-1]["after_latin"] = list(lp(np.array([2, 1], dtype=np.intc), np.zeros(len(VOCAB), np.single)))
+            PROMPTS[-1]["after_latin_letter"] = list(lp(np.array([1, 7], dtype=np.intc),
+                                                        np.zeros(len(VOCAB), np.single)))
         SEEDS.append(seed)
         for w in ["TITRE:", " שיר", "\n", "PAROLES:\n", "[Verse 1]"]:
             yield {"choices": [{"text": w, "finish_reason": None}]}
@@ -72,8 +88,8 @@ class FakeLlama:
 class MinistralCpuTest(unittest.TestCase):
     def setUp(self):
         LOADS.clear()
-        self.mods = mock.patch.dict(sys.modules, {"llama_cpp": types.SimpleNamespace(Llama=FakeLlama,
-                                                                                    LogitsProcessorList=FakeLPL)})
+        self.mods = mock.patch.dict(sys.modules, {"llama_cpp": types.SimpleNamespace(
+            Llama=FakeLlama, LogitsProcessorList=FakeLPL, llama_token_to_piece=fake_token_to_piece)})
         self.mods.start()
         self.addCleanup(self.mods.stop)
         self.pip = mock.patch.object(lyrics, "pip")
@@ -173,13 +189,16 @@ class MinistralCpuTest(unittest.TestCase):
         self.assertEqual(p["prompt"], "<|turn>system\nTu es parolier.<turn|>\n<|turn>user\nUne chanson<turn|>\n"
                                       "<|turn>model\n<|channel>thought\n<channel|>")
         self.assertEqual((p["top_p"], p["top_k"], p["stop"]), (0.95, 64, ["<turn|>", "<|turn>"]))
-        # Garde d'écriture : arabe toujours interdit ; fragment latin interdit juste après une lettre hébraïque, mot
-        # latin avec son espace permis ; octet isolé et jeton vide jamais interdits.
+        # Garde d'écriture : arabe et bengali (jeton long relu en entier) toujours interdits ; fragment latin interdit
+        # juste après une lettre hébraïque, suffixe hébreu interdit juste après une lettre latine, mot avec son espace
+        # permis ; octet isolé et jeton vide (spécial) jamais interdits.
         inf = float("-inf")
-        self.assertEqual(p["after_hebrew"], [0, inf, 0, 0, inf, inf, 0, 0])
-        self.assertEqual(p["after_latin"], [0, 0, 0, 0, 0, inf, 0, 0])
-        self.assertEqual({k: e.guard.stats[k] for k in ("vocab", "other", "latin_start", "he_end", "partial")},
-                         {"vocab": 8, "other": 1, "latin_start": 2, "he_end": 1, "partial": 1})
+        self.assertEqual(p["after_hebrew"], [0, inf, 0, 0, inf, inf, 0, 0, 0, inf])
+        self.assertEqual(p["after_latin"], [0, 0, 0, 0, 0, inf, 0, 0, 0, inf])  # « TITRE: » finit par « : »
+        self.assertEqual(p["after_latin_letter"], [0, 0, 0, 0, 0, inf, 0, 0, inf, inf])  # pas de « Biscuitים »
+        self.assertEqual({k: v for k, v in e.guard.stats.items() if k != "seconds"},
+                         {"vocab": 10, "other": 2, "latin_start": 2, "latin_end": 2, "he_start": 1, "he_end": 2,
+                          "partial": 1, "long": 1})
         guard = e.guard
         e.generate("Tu es parolier.", "Encore", 0.8, 900)
         self.assertIs(e.guard, guard)  # masques calculés une seule fois
@@ -191,26 +210,101 @@ class MinistralCpuTest(unittest.TestCase):
         lyr = "[Verse 1]\nהשמש עולה\nעושה עובדות של פעם\n\n[Chorus]\nריבקה שלנו"
 
         class Fake:
-            def __init__(self, answer):
-                self.answer, self.calls = answer, []
+            def __init__(self, *answers):
+                self.answers, self.calls = list(answers), []
 
             def generate(self, system, user, temperature=0.8, max_new_tokens=900):
                 self.calls.append((system, user, temperature, max_new_tokens))
-                return self.answer, {"tokens": 10}
+                return self.answers[min(len(self.calls), len(self.answers)) - 1], {"tokens": 10}
 
+        good = "[Verse 1]\nLe soleil se lève\nFait des faits d'autrefois (?)\n\n[Chorus]\nNotre Rivka"
         ok = Fake("<|channel>thought\n…<channel|>**TRADUCTION:**\n[Verse 1]\nLe soleil se lève\n"
                   "Fait des faits d'autrefois (?)\n\n[Chorus]\nNotre Rivka")
         text, st = lyrics.translate_literal(ok, lyr)
-        self.assertEqual(text, "[Verse 1]\nLe soleil se lève\nFait des faits d'autrefois (?)\n\n[Chorus]\nNotre Rivka")
-        self.assertEqual((st["lines"], st["lines_expected"], st["doubtful"]), (5, 5, 1))
+        self.assertEqual(text, good)
+        self.assertEqual((st["lines"], st["lines_expected"], st["doubtful"], st["tries"]), (5, 5, 1, 1))
+        self.assertEqual(len(ok.calls), 1)
         system, user, temp, _ = ok.calls[0]
         self.assertEqual((user, temp), (lyr, 0.2))
         self.assertNotIn("Rivka", system)  # le modèle ne voit pas la demande, seulement les paroles
-        # Forme ratée : vers fusionnés ou balise perdue -> rien plutôt qu'une traduction trompeuse.
+        self.assertIn("prénoms", system)
+        # Balises traduites (« [Refrain] ») remises telles que dans la source ; mise en page (lignes vides) de la source.
+        tagged = Fake("[Couplet premier]\nLe soleil se lève\nFait des faits d'autrefois (?)\n[Refrain final]\nNotre Rivka")
+        self.assertEqual(lyrics.translate_literal(tagged, lyr)[0], good)
+        # Forme ratée deux fois : vers fusionnés, balise perdue ou déplacée -> rien plutôt qu'une traduction trompeuse.
         for bad in ("[Verse 1]\nLe soleil se lève, fait des faits\n\n[Chorus]\nNotre Rivka",
-                    "Verse 1\nLe soleil se lève\nFait des faits\nChorus\nNotre Rivka"):
+                    "Verse 1\nLe soleil se lève\nFait des faits\nChorus\nNotre Rivka",
+                    "[Verse 1]\n[Le soleil se lève]\nFait des faits\nChorus\nNotre Rivka"):
+            f = Fake(bad)
             with mock.patch.object(lyrics, "log"):
-                self.assertEqual(lyrics.translate_literal(Fake(bad), lyr)[0], "")
+                text, st = lyrics.translate_literal(f, lyr)
+            self.assertEqual((text, st["tries"], len(f.calls)), ("", 2, 2))
+        # Second essai, un peu plus libre, quand le premier n'a pas la forme.
+        retry = Fake("[Verse 1]\nLe soleil se lève, fait des faits\n\n[Chorus]\nNotre Rivka", good)
+        with mock.patch.object(lyrics, "log"):
+            text, st = lyrics.translate_literal(retry, lyr)
+        self.assertEqual((text, st["tries"]), (good, 2))
+        self.assertEqual([c[2] for c in retry.calls], [0.2, 0.35])
+
+    def _run_production(self, language, engine, translation="Traduction d'origine embellie"):
+        r = {"title": "Shir", "lyrics": "[Verse 1]\nהשמש עולה\nשירה שלנו", "caption": "pop", "translation": translation}
+
+        class Job:
+            def __init__(self):
+                self.params = {"language": language, "engine": "gemma4-cpu", "description": "x"}
+                self.result = {"meta": {}}
+                self.timings = []
+
+            def start(self, name):
+                self.timings.append(("start", name))
+
+            def stop(self, name):
+                self.timings.append(("stop", name))
+
+        job = Job()
+        with mock.patch.object(lyrics, "_engine", return_value=engine), \
+                mock.patch.object(lyrics, "write_checked", return_value=((r, {}, {"ok": True}), [{"stats": {}}])), \
+                mock.patch.object(lyrics, "gpu_report", return_value=""), \
+                mock.patch.object(lyrics, "peak_vram_gb", return_value=0.0), \
+                mock.patch.object(lyrics, "log"):
+            lyrics.run(job)
+        return job
+
+    def test_production_traduction_litterale_hebreu(self):
+        class Engine:
+            name, source = "gemma-4-26b-a4b-cpu", None
+
+            def __init__(self, answer):
+                self.answer, self.calls = answer, 0
+
+            def generate(self, system, user, temperature=0.8, max_new_tokens=900):
+                self.calls += 1
+                if isinstance(self.answer, Exception):
+                    raise self.answer
+                return self.answer, {"tokens": 10}
+
+        lit = "[Verse 1]\nLe soleil se lève\nNotre Shira"
+        job = self._run_production("he", Engine(lit))
+        meta = job.result["meta"]
+        self.assertEqual((meta["translation"], meta["translation_kind"]), (lit, "litterale"))
+        self.assertEqual(meta["translation_stats"]["tries"], 1)
+        self.assertIn(("stop", "traduction"), job.timings)
+        # Forme ratée : la traduction d'origine reste, signalée comme telle.
+        job = self._run_production("he", Engine("Le soleil se lève et notre Shira"))
+        meta = job.result["meta"]
+        self.assertEqual((meta["translation"], meta["translation_kind"]), ("Traduction d'origine embellie", "origine"))
+        # Erreur du modèle : jamais une raison de perdre les paroles.
+        job = self._run_production("he", Engine(RuntimeError("llama")), translation="")
+        meta = job.result["meta"]
+        self.assertNotIn("translation", meta)
+        self.assertIsNone(meta["translation_kind"])
+        self.assertIn("RuntimeError", meta["translation_stats"]["error"])
+        self.assertEqual(meta["lyrics"], "[Verse 1]\nהשמש עולה\nשירה שלנו")
+        # Chanson en français (mots d'hébreu glissés) : pas de traduction littérale.
+        eng = Engine(lit)
+        job = self._run_production("fr", eng)
+        self.assertEqual(eng.calls, 0)
+        self.assertNotIn("translation_kind", job.result["meta"])
 
     def test_caracteres_invisibles_retires(self):
         r = lyrics.parse("TITRE: Le jardin\nPAROLES:\n[Verse 1]\nשיר \u2067\u202bשל\u202c\u2069 אהבה\u200f\n")

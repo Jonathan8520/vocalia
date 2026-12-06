@@ -880,18 +880,57 @@ test('chanson sur CPU plus longue que prévu : seconde candidate annoncée, pas 
   let c = await q(cpuSong.id);
   assert.equal(c.status, 'running');
   assert.equal(c.cpu, true);
+  assert.equal(c.second, false);
+  assert.equal(c.totalSeconds, T);
   assert.equal((await q(gpuSong.id)).cpu, false);
-  // Juste après l'estimation : la seconde candidate est comptée, la demande n'est pas en retard.
+  // Juste après l'estimation : la seconde candidate est comptée, la demande n'est pas en retard. La durée prévue
+  // (totalSeconds, barre du site) suit, pour que la barre ne retombe pas à 40 % (revue du 2026-12-06).
   clock.advance(T + 120);
   c = await q(cpuSong.id);
   assert.equal(c.late, false);
+  assert.equal(c.second, true);
+  assert.equal(c.totalSeconds, Math.round(1.6 * T));
   assert.equal(c.remainingSeconds, Math.round(1.6 * T - (T + 120 + 60))); // 60 : démarrage compté dans l'estimation
+  assert.equal((await q(gpuSong.id)).second, false);
   // Au-delà de 1,6 × 1,15 de l'estimation : en retard, comme une chanson sur GPU au-delà de 1,15.
   clock.advance(Math.round(T * 0.8));
   c = await q(cpuSong.id);
   assert.equal(c.late, true);
   assert.equal(c.remainingSeconds, 300);
   assert.equal((await q(gpuSong.id)).late, (T + 120 + Math.round(T * 0.8) + 60) > G * 1.15);
+});
+
+test('seconde candidate sur CPU : la chanson en file derrière attend aussi, l\'estimation apprise reste d\'une candidate', async () => {
+  // MAX_RUNNING_CPU = 2 et LYRICS_CPU = 1 : une seule place pour les chansons sur CPU (revue du 2026-12-06).
+  const { engine, kaggle, clock } = setup({ SONG_CPU: 'courte', LYRICS_CPU: '1', MAX_RUNNING_CPU: '2' });
+  const a = await engine.createSong({ lyrics: 'Courte\nLa la', duration: 'courte' });
+  const b = await engine.createSong({ lyrics: 'Autre\nLa la', duration: 'courte' });
+  await engine.generateSong(a.id);
+  await engine.generateSong(b.id);
+  await engine.tick();
+  await engine.tick();
+  clock.advance(300);
+  await engine.tick();
+  const T = DEFAULT_ESTIMATES['song:courte:cpu'];
+  clock.advance(T + 100);
+  const st = await engine.state();
+  const qa = st.queue.find((e) => e.target === a.id);
+  const qb = st.queue.find((e) => e.target === b.id);
+  assert.equal(qa.status, 'running');
+  assert.equal(qb.status, 'pending');
+  assert.equal(qa.second, true);
+  // B part quand A finit (seconde candidate comprise), puis prend T : plus de « prête 15 min après A ».
+  assert.equal(qb.remainingSeconds, qa.remainingSeconds + T + 60);
+  // A finit avec 2 candidates, en ~1,6 T : ramenée à une candidate, l'estimation apprise reste T.
+  clock.advance(Math.round(0.6 * T) - 100 - 60); // fin à 1,6 T du démarrage (60 s de démarrage comptées)
+  kaggle.statuses[a.kernel] = { status: 'COMPLETE' };
+  kaggle.results[`${a.kernel}/1`] = { ok: true, outputs: { audio: 'chanson.mp3' }, meta: { duration_s: 60 },
+    qa: { candidates: [{ verdict: { pass: false } }, { verdict: { pass: true }, intelligibility: { recall: 0.8 } }], chosen: 1 } };
+  await engine.tick();
+  assert.equal((await engine.get(a.id)).status, 'ready');
+  assert.equal((await engine.get(a.id)).qa.candidates, 2);
+  const learned = (await engine.estimates())['song:courte:cpu'];
+  assert.ok(Math.abs(learned - T) <= 0.03 * T, `appris ${learned} s pour T = ${T} s`);
 });
 
 test('musique sur CPU (SONG_CPU) : durées listées seulement, mêmes poids, file et estimation à part', async () => {

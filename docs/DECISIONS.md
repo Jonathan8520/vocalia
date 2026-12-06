@@ -240,6 +240,6 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
   - **Interdire les jetons latins partout** : une chanson en hébreu garde ses balises de structure (`[Verse 1]`) et peut citer un prénom en lettres latines ; seule la lettre latine collée à un mot hébreu est interdite.
 - **Limites** :
   - L'hébreu n'est pas encore impeccable. Le site le dit déjà et conseille de faire relire.
-  - La traduction française écrite en même temps que les paroles embellit. Une traduction littérale faite après coup (`lyrics.translate_literal`) est à l'essai. Elle ne sera branchée que si un jury la juge plus fidèle.
-  - 14,4 Go à charger (~100 s) : la demande prend ~10 min au lieu de ~7 (estimation à part, `lyrics:cpu:he`, apprise au fil des demandes).
+  - La traduction française écrite en même temps que les paroles embellit. Elle est remplacée par une traduction littérale faite après coup (`lyrics.translate_literal`), meilleure 20 fois sur 20 au jury à l'aveugle (fidélité 7,6 contre 4,7, voir RESULTS). Celle d'origine reste en secours si la littérale n'a pas la forme attendue, même après un second essai.
+  - 14,4 Go à charger (~100 s), puis ~1 min de traduction : la demande prend ~11 min au lieu de ~7 (estimation à part, `lyrics:cpu:he`, apprise au fil des demandes).
 - **Revenir en arrière** : `LYRICS_CPU_HE_ENGINE = ""`, puis redéployer le Worker.

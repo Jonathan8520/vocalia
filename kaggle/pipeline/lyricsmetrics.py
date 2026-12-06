@@ -106,11 +106,23 @@ def _is_hebrew(w):
     return bool(tn.HE_LETTER.match(w))
 
 
+# Lettres modificatives d'une vraie écriture étrangère : comptées comme cette écriture, pas comme neutres.
+_MODIFIER_SCRIPTS = ("CYRILLIC", "GREEK", "ARABIC", "HANGUL", "KATAKANA", "HIRAGANA", "CJK", "THAI", "DEVANAGARI")
+
+
 def letter_script(c):
-    """Écriture d'une lettre : "he" (hébreu, yiddish), "latin" ou "other" (arabe, coréen, thaï, cyrillique...)."""
+    """Écriture d'un caractère : "he" (hébreu, yiddish), "latin", "neutral" (sans écriture propre : indicateurs
+    ordinaux º ª, lettres modificatives ʼ ʾ ᵉ ʳ, chiffres non décimaux ² ½ Ⅱ) ou "other" (arabe, coréen, thaï,
+    cyrillique...)."""
     if tn.HE_LETTER.match(c):
         return "he"
-    return "latin" if unicodedata.name(c, "").startswith("LATIN") else "other"
+    name = unicodedata.name(c, "")
+    if name.startswith("LATIN"):
+        return "latin"
+    if (not unicodedata.category(c).startswith("L") or "ORDINAL INDICATOR" in name
+            or (name.startswith("MODIFIER LETTER") and not any(x in name for x in _MODIFIER_SCRIPTS))):
+        return "neutral"
+    return "other"
 
 
 def stray_words(lines):
@@ -120,7 +132,7 @@ def stray_words(lines):
     out = []
     for l in lines:
         for w in _words(l):
-            scripts = {letter_script(c) for c in w}
+            scripts = {letter_script(c) for c in w} - {"neutral"}  # « 80º », « 1ᵉʳ », « lʼamour », « m² »
             if "other" in scripts or scripts >= {"he", "latin"}:
                 out.append(w)
     return list(dict.fromkeys(out))

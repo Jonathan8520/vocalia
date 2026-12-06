@@ -157,18 +157,21 @@ def run(job):
         # session CPU manque de mémoire vive (tuée le 2026-12-06). Sur GPU, Whisper a son propre GPU : rien à faire.
         job.result["meta"]["cpu"]["ram_pic_gio_musique"] = ram_peak_gib()
         job.result["meta"]["cpu"]["liberes"] = acestep_env.release(dit, llm)
-        job.save()  # si la session est tuée pendant la suite, le Worker relit ces mesures (cumul, pics, temps)
+        job.save()  # si la session est tuée pendant la suite, ces mesures restent dans result.json (diagnostic)
     job.start("paroles_synchro")
     try:
         # Whisper a pu être libéré (drop_whisper) avant une seconde candidate qui n'a pas pu se faire : rechargé ici.
-        tr_sync = whisper()
-    except Exception as e:  # la synchro est un plus : sans Whisper, paroles fixes (sync_lyrics rend None)
+        tr_sync, sync_err = whisper(), None
+    except Exception as e:  # la synchro est un plus : sans Whisper, paroles fixes, et la vraie cause dans qa
         log("Whisper indisponible pour les paroles synchronisées :", repr(e)[:300])
-        tr_sync = None
+        tr_sync, sync_err = None, f"Whisper indisponible : {type(e).__name__}: {e}"[:300]
     # Vers numérotés sur le texte que voit la mère (song.lyrics = p["lyrics"]), pas sur sa version normalisée.
     display = p.get("lyrics") if isinstance(p.get("lyrics"), str) and p.get("lyrics").strip() else lyrics
-    timing, sync = sync_lyrics(tr_sync, audios[best]["path"], display, language,
-                               sung=to_singing(display, language, mix, het=het, fin=fin, phrases=phrases))
+    if tr_sync is None:
+        timing, sync = None, {"error": sync_err, "seconds": 0.0}
+    else:
+        timing, sync = sync_lyrics(tr_sync, audios[best]["path"], display, language,
+                                   sung=to_singing(display, language, mix, het=het, fin=fin, phrases=phrases))
     job.stop("paroles_synchro")
     if device == "cpu":
         job.result["meta"]["cpu"]["ram_pic_gio"] = ram_peak_gib()  # pic de toute la session (Whisper compris)
