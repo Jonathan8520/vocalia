@@ -1,4 +1,5 @@
 // Outils d'interface : échappement, icônes, pochettes générées, durées, notifications.
+import { mainDir } from './langues.js';
 
 export function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -117,13 +118,150 @@ export function toast(message, ms = 3500) {
 }
 
 // Paroles affichées joliment : les balises [Refrain] deviennent des étiquettes en français.
-const TAGS = { verse: 'Couplet', chorus: 'Refrain', bridge: 'Pont', intro: 'Intro', outro: 'Fin', 'pre-chorus': 'Pré-refrain', prechorus: 'Pré-refrain', hook: 'Refrain', interlude: 'Interlude' };
-export function lyricsHtml(lyrics) {
-  return esc(lyrics).replace(/^\[([^\]]+)\]\s*$/gm, (_, tag) => {
-    const key = tag.toLowerCase().replace(/\s*\d+$/, '').trim();
-    const num = (tag.match(/\d+$/) || [''])[0];
-    return `<span class="tag">${esc((TAGS[key] || tag) + (num ? ` ${num}` : ''))}</span>`;
+// Chaque vers est une ligne à part avec dir="auto" : un vers en hébreu s'affiche de droite à gauche,
+// même au milieu de vers en français. timing (Map n -> { t, e }, voir synchro.js) : les vers datés deviennent
+// des boutons (toucher = écouter à partir de là) ; les autres restent du texte.
+const TAGS = {
+  verse: 'Couplet', chorus: 'Refrain', bridge: 'Pont', intro: 'Intro', outro: 'Fin', 'pre-chorus': 'Pré-refrain', prechorus: 'Pré-refrain', hook: 'Refrain', interlude: 'Interlude',
+  'בית': 'Couplet', 'פזמון': 'Refrain', 'גשר': 'Pont', 'פתיחה': 'Intro', 'סיום': 'Fin',
+};
+export function lyricsHtml(lyrics, timing = null, { describedBy = '' } = {}) {
+  let n = -1;
+  return String(lyrics ?? '').replace(/\r\n?/g, '\n').split('\n').map((raw) => {
+    const line = raw.trim();
+    const m = line.match(/^\[([^\]]+)\]$/);
+    if (m) {
+      const tag = m[1].trim();
+      const key = tag.toLowerCase().replace(/\s*\d+$/, '').trim();
+      const num = (tag.match(/\d+$/) || [''])[0];
+      return `<span class="tag" dir="auto">${esc((TAGS[key] || tag) + (num ? ` ${num}` : ''))}</span>`;
+    }
+    if (!line) return '<span class="gap"></span>';
+    n += 1;
+    const text = esc(raw.trimEnd());
+    // Sens d'après l'écriture majoritaire du vers, pas son premier caractère : « חנוכה, la fête des
+    // lumières » reste un vers français (aligné à gauche, virgule à sa place) dans une chanson mélangée.
+    const dir = mainDir(line);
+    if (timing && timing.has(n)) {
+      return `<button type="button" class="ln sync" data-n="${n}" dir="${dir}"${describedBy ? ` aria-describedby="${esc(describedBy)}"` : ''}>${text}</button>`;
+    }
+    return `<span class="ln" dir="${dir}">${text}</span>`;
+  }).join('');
+}
+
+// Texte isolé dans une phrase (titre en hébreu dans un message en français) : garde l'ordre des guillemets.
+export const iso = (s) => `\u2068${s}\u2069`;
+
+// ---------- Menus dépliants (<details>) fluides ----------
+// Délégation sur le document : marche pour tous les <details> du site, même rendus plus tard.
+// La hauteur s'anime à l'ouverture comme à la fermeture, le contenu apparaît en fondu, un clic pendant
+// l'animation la fait repartir dans l'autre sens depuis la hauteur atteinte. L'attribut open reste
+// celui du navigateur (clavier et lecteurs d'écran) : il est posé au début d'une ouverture et retiré
+// à la fin d'une fermeture. Si le téléphone demande moins d'animations, le comportement natif est gardé.
+const OPEN_MS = 280;
+const EASE = 'cubic-bezier(0.33, 1, 0.68, 1)'; // « ease-out » doux
+const anims = new WeakMap();
+const morphs = new WeakMap();
+const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const bodyOf = (d) => [...d.children].filter((el) => el.tagName !== 'SUMMARY');
+
+function heightWhen(d, open) {
+  const was = d.open;
+  if (was !== open) d.open = open;
+  const h = d.getBoundingClientRect().height;
+  if (was !== open) d.open = was;
+  return h;
+}
+
+function stopAnim(d) {
+  const a = anims.get(d);
+  if (!a) return null;
+  anims.delete(d);
+  a.height.cancel();
+  for (const f of a.fades) f.cancel();
+  return a;
+}
+
+function toggleDetails(d) {
+  const kids = bodyOf(d);
+  const running = anims.get(d);
+  // Hauteur et opacité visibles en ce moment (éventuellement au milieu d'une animation).
+  const from = d.getBoundingClientRect().height;
+  const opacity = running ? kids.map((k) => parseFloat(getComputedStyle(k).opacity)) : null;
+  const opening = running ? running.closing : !d.open;
+  stopAnim(d);
+  const m = morphs.get(d);
+  if (m) { morphs.delete(d); m.cancel(); }
+  d.style.height = '';
+  if (opening) {
+    d.classList.remove('is-closing');
+    d.open = true;
+  } else {
+    d.classList.add('is-closing');
+  }
+  const openH = heightWhen(d, true);
+  const closedH = heightWhen(d, false);
+  const to = opening ? openH : closedH;
+  const span = Math.max(1, Math.abs(openH - closedH));
+  const ms = Math.round(OPEN_MS * Math.min(1, Math.max(0.4, Math.abs(to - from) / span)));
+  d.classList.add('is-animating');
+  const height = d.animate({ height: [`${from}px`, `${to}px`] }, { duration: ms, easing: EASE, fill: 'forwards' });
+  const fades = kids.map((k, i) => {
+    const start = opacity ? opacity[i] : opening ? 0 : 1;
+    return opening
+      ? k.animate({ opacity: [start, 1], transform: [`translateY(${(1 - start) * -6}px)`, 'none'] }, { duration: opacity ? ms : ms * 0.88, delay: opacity ? 0 : ms * 0.12, easing: 'ease-out', fill: 'backwards' })
+      : k.animate({ opacity: [start, 0] }, { duration: ms * 0.7, easing: 'ease-in', fill: 'forwards' });
   });
+  const entry = { height, fades, closing: !opening };
+  anims.set(d, entry);
+  height.onfinish = () => {
+    if (anims.get(d) !== entry) return;
+    // Retrait de l'attribut open avant d'annuler l'animation : aucune image intermédiaire.
+    if (!opening) d.open = false;
+    d.classList.remove('is-animating', 'is-closing');
+    stopAnim(d);
+  };
+}
+
+let detailsReady = false;
+export function smoothDetails() {
+  if (detailsReady) return;
+  detailsReady = true;
+  document.addEventListener('click', (e) => {
+    const summary = e.target.closest('summary');
+    if (!summary || e.defaultPrevented || e.button > 0) return;
+    const d = summary.parentElement;
+    if (!d || d.tagName !== 'DETAILS' || summary !== d.querySelector(':scope > summary')) return;
+    // Un lien ou un bouton placé dans le titre garde son propre rôle.
+    const control = e.target.closest('a, button, input, select, textarea');
+    if (control && summary.contains(control)) return;
+    if (reduceMotion() || typeof d.animate !== 'function') return;
+    e.preventDefault();
+    toggleDetails(d);
+  });
+}
+
+// Change le contenu d'un bloc ouvert (par exemple les idées qui apparaissent) en animant sa hauteur.
+export function morph(el, change) {
+  if (!el || reduceMotion() || anims.has(el) || typeof el.animate !== 'function') return change();
+  const prev = morphs.get(el);
+  const from = el.getBoundingClientRect().height;
+  if (prev) prev.cancel();
+  change();
+  const to = el.getBoundingClientRect().height;
+  if (Math.abs(to - from) < 1) {
+    if (prev) { morphs.delete(el); el.classList.remove('is-animating'); }
+    return undefined;
+  }
+  el.classList.add('is-animating');
+  const a = el.animate({ height: [`${from}px`, `${to}px`] }, { duration: 260, easing: EASE });
+  morphs.set(el, a);
+  a.onfinish = () => {
+    if (morphs.get(el) !== a) return;
+    morphs.delete(el);
+    if (!anims.has(el)) el.classList.remove('is-animating');
+  };
+  return undefined;
 }
 
 // Durée estimée d'un clip (même formule que le Worker) : temps fixe + temps par minute de chanson.

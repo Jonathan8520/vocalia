@@ -1,9 +1,9 @@
 // Service worker de Vocalia : le site s'ouvre même avec un réseau faible.
 // Seuls les fichiers du site sont gardés ; l'API et les chansons ne sont jamais mises en cache ici.
-const VERSION = 'vocalia-v1';
+const VERSION = 'vocalia-v2';
 const SHELL = [
   './', 'index.html', 'config.js', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/api.js', 'js/ui.js',
+  'js/app.js', 'js/api.js', 'js/ui.js', 'js/langues.js', 'js/lexique.js', 'js/synchro.js',
   'fonts/fraunces-var.woff2', 'fonts/atkinson-next-var.woff2',
   'icons/favicon.svg', 'icons/logo-mark.svg', 'icons/icon-192.png',
 ];

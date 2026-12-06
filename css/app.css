@@ -40,9 +40,13 @@
   --shadow-lg: 0 30px 60px -28px rgba(43, 24, 56, 0.45);
   --r: 22px;
   --r-sm: 14px;
-  --display: "Fraunces", ui-serif, Georgia, serif;
-  --text: "Atkinson", system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* Polices de repli pour l'hébreu et l'arabe (les polices du site n'ont pas ces lettres) :
+     police système du téléphone, rien n'est chargé depuis Internet. */
+  --display: "Fraunces", ui-serif, Georgia, "Times New Roman", "Noto Serif Hebrew", "Arial Hebrew", "Noto Sans Arabic", "Geeza Pro", serif;
+  --text: "Atkinson", system-ui, -apple-system, "Segoe UI", "Noto Sans Hebrew", "Arial Hebrew", "Noto Sans Arabic", "Geeza Pro", Arial, sans-serif;
   --tabbar-h: 68px;
+  /* juste sous l'en-tête collé en haut (10 + 36 + 10 px) ; app.js y écrit sa hauteur réelle au démarrage */
+  --sticky-top: calc(56px + env(safe-area-inset-top, 0px));
   --safe-b: env(safe-area-inset-bottom, 0px);
   color-scheme: light;
 }
@@ -128,6 +132,7 @@ main { display: block; outline: none; width: 100%; max-width: 680px; margin: 0 a
   .tabbar { display: none; }
   .topbar { padding: 16px 32px; }
   main { padding: 24px 32px 80px; max-width: 760px; }
+  :root { --sticky-top: 76px; }
 }
 
 /* ---------- Typographie ---------- */
@@ -288,14 +293,45 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--c
 }
 
 .lyrics-sheet {
-  white-space: pre-wrap; font-size: 1.1rem; line-height: 1.7; padding: 22px; border-radius: var(--r);
-  background: var(--paper); box-shadow: var(--shadow);
+  font-size: 1.1rem; line-height: 1.7; padding: 22px; border-radius: var(--r);
+  background: var(--paper); box-shadow: var(--shadow); overflow-wrap: anywhere;
 }
+/* Un vers par ligne, chacun dans son sens d'écriture (hébreu à droite, français à gauche). */
+.lyrics-sheet .ln { display: block; white-space: pre-wrap; unicode-bidi: plaintext; text-align: start; }
+.lyrics-sheet .gap { display: block; height: 0.85em; }
 .lyrics-sheet .tag {
-  display: inline-block; margin: 10px 0 2px; padding: 2px 10px; border-radius: 99px; background: var(--rose);
+  display: table; margin: 10px 0 2px; padding: 2px 10px; border-radius: 99px; background: var(--rose);
   font-size: 0.8rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted);
 }
+.lyrics-sheet .tag:first-child { margin-top: 0; }
+/* Paroles synchronisées : chaque vers daté est un bouton (toucher = écouter à partir de là), le vers chanté
+   s'allume (couleur et fond, jamais la graisse qui ferait bouger le texte). La barre d'accent est du côté du début
+   de la ligne : à gauche en français, à droite en hébreu (border-inline-start). */
+.lyrics-sheet.synced { padding: 14px 10px; }
+.lyrics-sheet.synced .ln {
+  margin: 1px 0; padding: 7px 12px 7px 10px; border-radius: 12px; border-inline-start: 4px solid transparent; min-height: 44px;
+}
+.lyrics-sheet.synced .tag { margin-inline-start: 14px; }
+.lyrics-sheet .ln.sync {
+  width: 100%; font: inherit; color: inherit; background: transparent; border-top: 0; border-bottom: 0; border-inline-end: 0;
+  text-align: start; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.35s ease, color 0.35s ease, border-color 0.35s ease, box-shadow 0.35s ease;
+  scroll-margin-top: calc(var(--sticky-top) + 110px); scroll-margin-bottom: calc(var(--tabbar-h) + 24px);
+}
+@media (hover: hover) { .lyrics-sheet .ln.sync:hover { background: var(--cream); } }
+.lyrics-sheet .ln.sync:active { background: var(--rose); }
+.lyrics-sheet .ln.sync[aria-current="true"] {
+  background: var(--rose); color: var(--plum); border-inline-start-color: var(--coral);
+  box-shadow: 0 6px 18px -12px rgba(255, 106, 85, 0.8);
+}
+.lyrics-sheet .ln.sync:focus-visible { outline-offset: 1px; }
+.lyrics-note { display: flex; align-items: flex-start; gap: 8px; }
+.lyrics-note .note-icon { width: 18px; height: 18px; margin-top: 3px; color: var(--coral); }
+/* Lecteur collé sous l'en-tête quand les paroles sont synchronisées : Pause toujours à portée de main. */
+.player.sticky { position: sticky; top: var(--sticky-top); z-index: 15; box-shadow: var(--shadow-lg); }
 .lyrics-edit { min-height: 340px; font-size: 1.08rem; line-height: 1.7; background: var(--paper); }
+/* Zones de texte : chaque ligne prend le sens de sa langue (dir="auto" sur l'élément). */
+textarea { unicode-bidi: plaintext; text-align: start; }
 .versions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .versions button { min-width: 44px; height: 44px; border-radius: 12px; border: 0; background: var(--rose); font-weight: 700; cursor: pointer; }
 .versions button[aria-pressed="true"] { background: var(--plum); color: var(--cream); }
@@ -352,17 +388,70 @@ video.clip { width: 100%; border-radius: var(--r); background: #000; box-shadow:
 .toast {
   position: fixed; left: 50%; bottom: calc(var(--tabbar-h) + 30px + var(--safe-b)); z-index: 60;
   transform: translate(-50%, 30px); opacity: 0; pointer-events: none;
-  max-width: calc(100% - 32px); padding: 14px 20px; border-radius: 16px; background: var(--plum); color: var(--cream);
+  width: max-content; max-width: calc(100% - 32px); padding: 14px 20px; border-radius: 16px; background: var(--plum); color: var(--cream);
   font-weight: 600; box-shadow: var(--shadow-lg); transition: opacity 0.25s, transform 0.25s;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 @media (min-width: 820px) { .toast { bottom: 30px; } }
 
-.faq details { background: var(--paper); border-radius: var(--r-sm); box-shadow: var(--shadow); padding: 4px 18px; }
+/* ---------- Menus dépliants (FAQ, langue) : animés par smoothDetails() dans ui.js ---------- */
+details > summary { list-style: none; }
+details > summary::-webkit-details-marker { display: none; }
+.is-animating { overflow: hidden; }
+.faq details, .disclosure { background: var(--paper); border-radius: var(--r-sm); box-shadow: var(--shadow); padding: 2px 18px; }
 .faq details + details { margin-top: 10px; }
-.faq summary { cursor: pointer; padding: 14px 0; font-weight: 700; list-style: none; display: flex; justify-content: space-between; gap: 12px; }
-.faq summary::after { content: "+"; font: 600 1.5rem/1 var(--display); color: var(--coral); }
-.faq details[open] summary::after { content: "–"; }
+.faq summary, .disclosure summary {
+  cursor: pointer; padding: 14px 0; font-weight: 700; display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  -webkit-user-select: none; user-select: none;
+}
+/* Le « + » tourne et devient « – » en douceur (la barre verticale se replie). */
+.faq summary::after, .disclosure summary::after {
+  content: ""; flex: none; width: 30px; height: 30px; border-radius: 50%;
+  background:
+    linear-gradient(var(--coral), var(--coral)) center / 13px 2.5px no-repeat,
+    linear-gradient(var(--coral), var(--coral)) center / 2.5px 13px no-repeat,
+    var(--rose);
+  transition: transform 0.28s cubic-bezier(0.33, 1, 0.68, 1), background-size 0.28s cubic-bezier(0.33, 1, 0.68, 1), background-color 0.28s;
+}
+.faq details[open]:not(.is-closing) > summary::after,
+.disclosure[open]:not(.is-closing) > summary::after {
+  transform: rotate(180deg);
+  background-size: 13px 2.5px, 2.5px 0, auto;
+}
+.faq details > :not(summary):last-child { margin-bottom: 14px; }
+.disclosure { margin-top: 22px; }
+.disclosure summary > span { display: grid; gap: 2px; }
+.disclosure summary small { font-weight: 400; font-size: 0.95rem; color: var(--muted); }
+.disclosure-body { display: grid; gap: 10px; padding: 2px 0 18px; }
+.disclosure-body h3 { margin: 6px 0 0; }
+.disclosure-body .hint { margin: -4px 0 0; }
+
+/* Idées d'expressions à glisser dans la chanson */
+.ideas { display: grid; gap: 10px; margin-top: 4px; padding: 14px; border-radius: var(--r-sm); background: var(--cream); }
+.ideas-title { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 700; }
+.ideas-title svg { width: 20px; height: 20px; color: var(--coral); }
+.ideas .hint { margin: -4px 0 0; }
+.idea-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.idea {
+  display: inline-grid; gap: 1px; justify-items: start; max-width: 100%; padding: 8px 14px 9px; border: 0; border-radius: 16px; cursor: pointer;
+  background: #fff; color: var(--plum); box-shadow: inset 0 0 0 2px var(--line); text-align: start;
+  transition: background 0.2s, color 0.2s, box-shadow 0.2s, transform 0.15s;
+}
+.idea:active { transform: scale(0.97); }
+.idea b { font-size: 1.02rem; line-height: 1.3; }
+.idea b::before { content: "+"; content: "+" / ""; display: inline-block; width: 16px; margin-inline-end: 5px; color: var(--coral); font-weight: 800; }
+.idea small { font-size: 0.85rem; line-height: 1.3; color: var(--muted); padding-inline-start: 21px; }
+.idea [lang="he"] { font-size: 1.1rem; }
+.idea[aria-pressed="true"] { background: var(--plum); color: var(--cream); box-shadow: none; }
+.idea[aria-pressed="true"] b::before { content: "✓"; content: "✓" / ""; color: var(--apricot); }
+.idea[aria-pressed="true"] small { color: #d9c9e2; }
+.ideas .more { justify-self: start; padding: 4px 0; }
+/* « Tu as demandé quelques mots d'hébreu : c'est noté. » */
+.mix-note {
+  display: flex; align-items: flex-start; gap: 8px; margin: 0; padding: 10px 14px; border-radius: var(--r-sm);
+  background: var(--sage); color: var(--sage-ink); font-size: 0.98rem; font-weight: 600;
+}
+.mix-note svg { width: 20px; height: 20px; margin-top: 2px; }
 .meter { height: 14px; border-radius: 99px; background: var(--rose); overflow: hidden; }
 .meter span { display: block; height: 100%; background: var(--grad); }
 
