@@ -570,6 +570,39 @@ class AceStepLM:
         return {"title": title, "caption": s.caption or "", "lyrics": lyrics, "bpm": s.bpm, "keyscale": s.keyscale}, {"seconds": dt}
 
 
+# Traduction littérale d'une chanson en hébreu, faite APRÈS l'écriture, par le même modèle mais sans la demande : la
+# traduction écrite en même temps que les paroles « embellit » (jury à l'aveugle du 2026-12-06 : elle ajoute les
+# éléments demandés absents de l'hébreu et masque les mots absurdes). La mère ne lit pas l'hébreu : elle doit savoir
+# ce qui sera vraiment chanté.
+LITERAL_SYSTEM = (
+    "Tu es traducteur de l'hébreu vers le français. Traduis les paroles ci-dessous vers par vers, le plus "
+    "littéralement possible, pour une personne qui ne lit pas l'hébreu et veut savoir ce qui sera vraiment chanté. "
+    "N'embellis rien, ne corrige rien, n'ajoute rien, ne complète pas avec ce que la chanson devrait dire. "
+    "Si un vers est incorrect, n'a pas de sens ou contient un mot qui n'existe pas, traduis ce que disent vraiment ses "
+    "mots et termine la ligne par « (?) ». Garde les balises entre crochets ([Verse 1], [Chorus]...) telles quelles et "
+    "écris exactement une ligne de traduction par ligne de paroles. Réponds seulement avec la traduction.")
+
+
+def translate_literal(engine, lyrics, temperature=0.2):
+    """Traduction française littérale de paroles en hébreu (voir LITERAL_SYSTEM). Renvoie (texte, stats) ; texte vide
+    si la réponse n'a pas la forme attendue (une ligne par vers, balises gardées)."""
+    text, stats = engine.generate(LITERAL_SYSTEM, lyrics.strip(), temperature=temperature,
+                                  max_new_tokens=min(2400, 60 + 30 * len(lyrics.splitlines())))
+    text = re.sub(r"^\s*(?:<think>.*?</think>|<\|channel>thought.*?<channel\|>)\s*", "", text.replace("\r\n", "\n"),
+                  flags=re.S).strip()
+    text = re.sub(r"^```[a-z]*\n|\n```$", "", text).strip()
+    text = re.sub(r"^\**\s*TRADUCTION\s*\**\s*:[ \t]*\n?", "", text, flags=re.I)
+    text = normalize_tags(re.sub(r"\*\*|__", "", text)).strip()
+    src = [l.strip() for l in lyrics.strip().splitlines() if l.strip()]
+    got = [l.strip() for l in text.splitlines() if l.strip()]
+    tags = lambda ls: [l for l in ls if l.startswith("[")]
+    stats = {**stats, "lines": len(got), "lines_expected": len(src), "doubtful": sum(l.endswith("(?)") for l in got)}
+    if len(got) != len(src) or tags(got) != tags(src):
+        log("Traduction littérale écartée (forme) :", stats)
+        return "", stats
+    return text[:4000], stats
+
+
 def _engine(name):
     return {"acestep": AceStepLM, "qwen3": Qwen3, "ministral-cpu": MinistralCpu,
             "qwen3-cpu": Qwen3Cpu, "gemma4-cpu": Gemma4Cpu}.get(name, Ministral)()
@@ -601,6 +634,17 @@ def run(job):
     job.result["meta"]["engine"] = engine.name
     job.result["meta"]["weights_source"] = getattr(engine, "source", None)
     log(gpu_report())
+
+    if p.get("type") == "translate_bench":  # banc : traduction littérale de paroles déjà écrites
+        out = []
+        for t in p.get("texts", []):
+            name = str(t.get("name", len(out)))
+            job.start(f"traduction_{name}")
+            text, stats = translate_literal(engine, t.get("lyrics") or "")
+            job.stop(f"traduction_{name}")
+            out.append({"name": name, "translation": text, "stats": stats})
+        job.result["meta"]["bench"] = out
+        return
 
     if p.get("type") == "lyrics_bench":
         if isinstance(engine, MinistralCpu):

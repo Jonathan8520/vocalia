@@ -153,6 +153,31 @@ class MinistralCpuTest(unittest.TestCase):
             self.assertEqual(lyrics._engine("gemma4-cpu"), "g")
         m.assert_called_once_with()
 
+    def test_traduction_litterale(self):
+        lyr = "[Verse 1]\nהשמש עולה\nעושה עובדות של פעם\n\n[Chorus]\nריבקה שלנו"
+
+        class Fake:
+            def __init__(self, answer):
+                self.answer, self.calls = answer, []
+
+            def generate(self, system, user, temperature=0.8, max_new_tokens=900):
+                self.calls.append((system, user, temperature, max_new_tokens))
+                return self.answer, {"tokens": 10}
+
+        ok = Fake("<|channel>thought\n…<channel|>**TRADUCTION:**\n[Verse 1]\nLe soleil se lève\n"
+                  "Fait des faits d'autrefois (?)\n\n[Chorus]\nNotre Rivka")
+        text, st = lyrics.translate_literal(ok, lyr)
+        self.assertEqual(text, "[Verse 1]\nLe soleil se lève\nFait des faits d'autrefois (?)\n\n[Chorus]\nNotre Rivka")
+        self.assertEqual((st["lines"], st["lines_expected"], st["doubtful"]), (5, 5, 1))
+        system, user, temp, _ = ok.calls[0]
+        self.assertEqual((user, temp), (lyr, 0.2))
+        self.assertNotIn("Rivka", system)  # le modèle ne voit pas la demande, seulement les paroles
+        # Forme ratée : vers fusionnés ou balise perdue -> rien plutôt qu'une traduction trompeuse.
+        for bad in ("[Verse 1]\nLe soleil se lève, fait des faits\n\n[Chorus]\nNotre Rivka",
+                    "Verse 1\nLe soleil se lève\nFait des faits\nChorus\nNotre Rivka"):
+            with mock.patch.object(lyrics, "log"):
+                self.assertEqual(lyrics.translate_literal(Fake(bad), lyr)[0], "")
+
     def test_reflexion_retiree_des_paroles(self):
         for head in ("<think>\nJe réfléchis.\n</think>\n\n", "<|channel>thought\nJe réfléchis.\n<channel|>"):
             r = lyrics.parse(head + "TITRE: Le jardin\nPAROLES:\n[Verse 1]\nUn vers ici")
