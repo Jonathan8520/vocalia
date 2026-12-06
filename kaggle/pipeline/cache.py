@@ -36,6 +36,12 @@ GROUPS = {
                         {"revision": "0102285ad796bd99af90f58de616092e5630e970",
                          "sha256": {"Ministral-3-8B-Instruct-2512-Q4_K_M.gguf":
                                     "33e7a72cf5e6e2cfc2f2847075acc013d68bba023e35310cef86b5cf8fdca761"}})],
+    # Paroles entièrement en hébreu sur CPU (D22) : Gemma 4 26B-A4B, GGUF Q4_0 QAT officiel de Google, 14,4 Go,
+    # Apache 2.0, non soumis à acceptation ; révision et empreinte (lfs.oid de l'API HF) vérifiées le 2026-12-06.
+    "gemma4_gguf": [("google/gemma-4-26B-A4B-it-qat-q4_0-gguf", "gemma4-26b-a4b-gguf", ["gemma-4-26B_q4_0-it.gguf"],
+                     {"revision": "d1c082be9cf3c8a514acf63b8761f4b41935842e",
+                      "sha256": {"gemma-4-26B_q4_0-it.gguf":
+                                 "3eca3b8f6d7baf218a7dd6bba5fb59a56ee25fe2d567b6f5f589b4f697eca51d"}})],
     # Candidat pour les chansons entièrement en hébreu (Ministral n'annonce pas l'hébreu) : 16,4 Go, Apache 2.0.
     "qwen3": [("Qwen/Qwen3-8B", "qwen3-8b",
                ["*.safetensors", "*.json", "merges.txt", "vocab.json", "LICENSE"])],

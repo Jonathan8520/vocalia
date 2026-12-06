@@ -210,6 +210,31 @@ Même moteur que ci-dessus (Ministral 3 8B GGUF Q4_K_M, 4 fils), descriptions de
   - **Les traductions françaises embellissent** : elles ajoutent les éléments demandés absents de l'hébreu et masquent des mots déplacés (« souffrance », « deuil », « ton oncle le scélérat » traduit « ton doudou lapin »). La mère, qui ne lit pas l'hébreu, croirait que la chanson dit ce qu'elle ne dit pas.
 - **Conséquence** : Qwen3-8B écarté. Aucun modèle de 8 milliards de paramètres quantifié ne suffit pour une chanson entièrement en hébreu. Essai suivant : Gemma 4 26B-A4B (Apache 2.0, mélange d'experts, ~4 milliards de paramètres actifs, donc rapide sur CPU), banc `vocalia-dev-paroles-he-gemma4-cpu` lancé à 11:15 UTC, puis même jury.
 
+## Hébreu : Gemma 4 contre Ministral, jury à l'aveugle (2026-12-06, D22)
+
+- **Banc `vocalia-dev-paroles-he-gemma4-cpu`** (sans GPU) : Gemma 4 26B-A4B instruit, GGUF Q4_0 QAT officiel de Google (14,4 Go), mêmes 3 descriptions × 2 essais que Ministral et Qwen3 sur CPU, même température (0,8), réglages de Google pour le reste (top_p 0,95, top_k 64).
+  - **4,7 à 4,9 jetons/s** (mélange d'experts : ~4 milliards de paramètres actifs par jeton). Ministral, dans son banc, en faisait 2,7.
+  - Chanson de 3 min : 744 à 839 jetons, **170 à 235 s** d'écriture. Chanson courte : 352 à 382 jetons, 79 à 85 s.
+  - Chargement 97 s (poids téléchargés depuis Hugging Face, pas de cache). La première lecture d'invite a pris 78 s (poids lus à la demande), les suivantes 0,2 à 13 s.
+- **Jury à l'aveugle** : 9 juges (3 descriptions × 3 angles), comme pour Qwen3. Les 12 textes (6 Gemma, 6 Ministral) ont été rendus anonymes (A à D, ordre tiré au hasard). Notes sur 10 :
+
+| Modèle | Grammaire | Naturel | Fidélité et traduction | Meilleur texte | Utilisable tel quel |
+|---|---|---|---|---|---|
+| Ministral 3 8B (GGUF Q4_K_M) | 2,3 | 1,8 | 2,2 | 0 sur 9 | 0 sur 18 |
+| Gemma 4 26B-A4B (GGUF Q4_0 QAT) | **5,8** | **5,2** | **5,8** | **9 sur 9** | 2 sur 18 |
+
+- **Lecture** :
+  - Gemma écrit un hébreu nettement plus correct : genres et accords justes (« את מטפלת », « אתה » pour un garçon), tournures naturelles (« יום הולדת שמח », « עוגה חמה יוצאת מהתנור »). Les juges ne relèvent le plus souvent qu'un ou deux mots faux par texte (« מעתק », « ומשפר » pour « ומשתפר », « משאית אש », calque de l'anglais, au lieu de « כבאית »). Ils jugent ces textes « utilisables après une ou deux corrections ».
+  - Les notes de Ministral sont plus basses qu'au jury précédent (3,2 / 3,3 / 3,9) : les juges notent par comparaison, et Gemma relève la barre.
+  - **Défaut propre à Gemma : des mots dans une autre écriture**, dans 4 textes sur 6 : arabe « بكل » pour « בכל », coréen « 들이 » collé à « רץ », thaï « รถ », lettres latines dans un mot hébreu (« סמTOות », « סמingly »). Le texte devient impossible à chanter, et la traduction le masque. Les contrôles de l'époque ne le voyaient pas (6 sur 6 réussis).
+  - **Les traductions françaises embellissent toujours** (« מעתק », mot sans ce sens, traduit « magiques » ; « עושה עובדות של פעם » traduit « choses incroyables »).
+- **Correctifs** :
+  - **Contrôle** : `lyricsmetrics.stray_words` refuse tout mot qui contient une lettre ni latine ni hébraïque, ou qui mélange lettres hébraïques et latines. Le texte est alors réécrit.
+  - **Garde d'écriture** (`lyrics.ScriptGuard`) : un processeur de logits de llama.cpp, appliqué avant le tirage de chaque jeton. Il interdit tout jeton qui contient une lettre ni latine ni hébraïque, et tout jeton qui commence par une lettre latine juste après un jeton finissant par une lettre hébraïque. Les masques sont calculés une fois sur les 262 144 jetons du vocabulaire. Vérifié en local avec llama-cpp-python 0.3.38 et Gemma 4 E4B (même vocabulaire, GGUF Q4_0 officiel) : les scores reçus couvrent tout le vocabulaire dans l'ordre des identifiants (aucun écart de taille). Masques calculés en 1,9 s : 93 096 jetons interdits partout, 57 773 interdits après une lettre hébraïque. Sommé d'écrire « merci » en arabe, en coréen, en thaï et en russe (température 0), le modèle écrit sans la garde de l'arabe (« شكراً »), du japonais et du chinois ; avec la garde, il n'écrit plus aucune lettre d'une autre écriture (transcription latine ou drapeau). Les caractères de mise en forme bidirectionnelle qu'il glisse alors autour d'un mot latin sont retirés à la lecture (`lyrics.INVISIBLE`).
+  - **Traduction littérale** (`lyrics.translate_literal`) : le même modèle traduit les paroles après coup, vers par vers, sans connaître la demande, et marque « (?) » ce qu'il ne comprend pas. Banc `vocalia-dev-trad-gemma4-cpu` lancé à 12:05 UTC sur les 12 textes du jury, puis jury : traduction littérale contre traduction d'origine.
+- **Conséquence** (D22) : les chansons entièrement en hébreu sont écrites par Gemma 4 sur CPU (`LYRICS_CPU_HE_ENGINE = "gemma4-cpu"`), avec la garde d'écriture. Le reste garde Ministral.
+- **Sessions CPU simultanées** : 5 en même temps sans refus (2026-12-06 à 12:05 UTC : un cache, quatre bancs). La limite de Kaggle est au moins de 5.
+
 ## Chanson sur CPU : ACE-Step en float32 (2026-12-06, D21)
 
 Notebook `vocalia-dev-chanson-cpu` (v1), **sans GPU**, chanson courte (60 s), paroles fournies (anniversaire, texte de test), 2 candidates, code au commit `86554a7`. ACE-Step choisit lui-même le float32 sur CPU (le bfloat16 y est émulé) ; DiT, LM 1.7B et Whisper sur les 4 processeurs (`torch.set_num_threads(4)`, 2 par défaut).

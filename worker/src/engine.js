@@ -21,6 +21,9 @@ export const DEFAULT_ESTIMATES = {
   // Paroles sur CPU (LYRICS_CPU, D20) : démarrage immédiat, ~80 s de chargement, 1 à 4 min par proposition (banc
   // vocalia-dev-paroles-cpu : 3,4 jetons/s), une réécriture de temps en temps.
   'lyrics:cpu': 420,
+  // Paroles entièrement en hébreu, écrites par Gemma 4 26B-A4B sur CPU (D22) : 14,4 Go de poids à lire (~100 s de
+  // chargement), 170 à 235 s d'écriture pour une chanson de 3 min (banc vocalia-dev-paroles-he-gemma4-cpu, 4,7 jetons/s).
+  'lyrics:cpu:he': 600,
   'song:courte': 480,
   'song:standard': 840, // 3 min, 2 candidates en lots successifs sur T4 (11 à 13 min attendues, à affiner par la mesure)
   // Chansons sur CPU (SONG_CPU, D21) : session Kaggle sans GPU, démarrage immédiat (banc vocalia-dev-chanson-cpu :
@@ -374,7 +377,9 @@ export class Engine {
       creations, queue, quota: quota || null, quotaResetAt: quotaResetAt(quota, now), estimates: est, clipsReady,
       // Durée prévue d'une demande de paroles, et de la musique par durée, dans la file qu'elle prendra (CPU ou GPU,
       // LYRICS_CPU et SONG_CPU), pour le formulaire.
-      lyricsEstimate: est[this.lyricsOnCpu() ? 'lyrics:cpu' : 'lyrics'] || DEFAULT_ESTIMATES.lyrics,
+      lyricsEstimate: this.lyricsEstimate(est, 'fr'),
+      // Chanson entièrement en hébreu : son propre moteur sur CPU (D22), donc sa propre durée.
+      lyricsEstimates: { he: this.lyricsEstimate(est, 'he') },
       songEstimates: Object.fromEntries(['courte', 'standard'].map((d) => {
         const key = estimateKey({ kind: 'song', variant: d, gpu: !this.songOnCpu(d) });
         return [d, est[key] || DEFAULT_ESTIMATES[key]];
@@ -405,6 +410,21 @@ export class Engine {
   // Paroles écrites sur CPU (Ministral quantifié, llama.cpp ; D20) : LYRICS_CPU = "1". Sinon sur GPU (T4).
   lyricsOnCpu() {
     return String(this.env.LYRICS_CPU || '').trim() === '1';
+  }
+
+  // Durée prévue d'une demande de paroles dans cette langue, dans la file qu'elle prendra (CPU ou GPU, moteur).
+  lyricsEstimate(est, language) {
+    const key = estimateKey({ kind: 'lyrics', gpu: !this.lyricsOnCpu(), params: { engine: this.cpuLyricsEngine(language) } });
+    return est[key] || DEFAULT_ESTIMATES[key] || DEFAULT_ESTIMATES.lyrics;
+  }
+
+  // Moteur des paroles sur CPU : Gemma 4 pour une chanson entièrement en hébreu si LYRICS_CPU_HE_ENGINE le demande
+  // (D22 : nettement meilleur en hébreu que Ministral, jury à l'aveugle), Ministral pour tout le reste, y compris une
+  // chanson en français avec quelques mots d'hébreu. Un nom inconnu retombe sur Ministral (le notebook prendrait sinon
+  // le moteur GPU).
+  cpuLyricsEngine(language) {
+    const he = String(this.env.LYRICS_CPU_HE_ENGINE || '').trim();
+    return language === 'he' && CPU_LYRICS_ENGINES.includes(he) ? he : 'ministral-cpu';
   }
 
   // Musique sur CPU (ACE-Step en float32 sur une session Kaggle sans GPU ; D21) pour les durées listées dans
@@ -809,7 +829,7 @@ export class Engine {
     // Le notebook de la chanson voit seul qu'il n'a pas de GPU (song.py) : mêmes paramètres.
     const variant = params.duration || creation.duration || creation.request?.duration || 'standard';
     const gpu = !(kind === 'lyrics' && this.lyricsOnCpu()) && !(kind === 'song' && this.songOnCpu(variant));
-    if (!gpu && kind === 'lyrics') params = { ...params, engine: 'ministral-cpu' };
+    if (!gpu && kind === 'lyrics') params = { ...params, engine: this.cpuLyricsEngine(params.language) };
     const job = {
       id: newId(12), kind, target: creation.id, status: 'pending', createdAt: opts.createdAt || this.now(), startedAt: null, runningAt: null,
       finishedAt: null, slug: opts.slug || creation.kernel, version: null, params, kernelSources, attempts: 0, lastStatus: null, error: null, gpu,
@@ -853,6 +873,10 @@ export class Engine {
 
   weightSources(job) {
     const list = (key) => String(this.env[key] || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (job.kind === 'lyrics' && !onGpu(job) && job.params && job.params.engine === 'gemma4-cpu') {
+      // Sans cache Gemma (WEIGHTS_LYRICS_CPU_HE vide), le notebook télécharge les poids depuis Hugging Face.
+      return list('WEIGHTS_LYRICS_CPU_HE');
+    }
     if (job.kind !== 'clip') return list({ lyrics: onGpu(job) ? 'WEIGHTS_LYRICS' : 'WEIGHTS_LYRICS_CPU', song: 'WEIGHTS_SONG' }[job.kind]);
     const phase = job.params && job.params.phase;
     const own = phase === 1 ? list('WEIGHTS_CLIP1') : phase === 2 ? list('WEIGHTS_CLIP2') : [];
@@ -1726,9 +1750,12 @@ export function cleanImportTitle(fileName) {
 }
 
 export function estimateKey(job) {
-  if (job.kind === 'lyrics') return onGpu(job) ? 'lyrics' : 'lyrics:cpu';
+  if (job.kind === 'lyrics') return onGpu(job) ? 'lyrics' : job.params && job.params.engine === 'gemma4-cpu' ? 'lyrics:cpu:he' : 'lyrics:cpu';
   return `${job.kind}:${job.variant || 'standard'}${onGpu(job) ? '' : ':cpu'}`;
 }
+
+// Moteurs de paroles sur CPU connus du notebook (lyrics._engine).
+export const CPU_LYRICS_ENGINES = ['ministral-cpu', 'gemma4-cpu'];
 
 // Job sur GPU (tous, sauf les paroles et les chansons demandées sur CPU ; jobs enregistrés avant D20 : sur GPU).
 export const onGpu = (job) => job.gpu !== false;

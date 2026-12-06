@@ -24,7 +24,7 @@ Téléphone ──► Site statique (GitHub Pages, branche gh-pages = dossier si
                  │  API Kaggle
                  ▼
              Notebooks Kaggle privés du compte de ta mère (dossier kaggle/, GPU T4 x2)
-               · paroles (Ministral 3 8B, sur CPU), chanson (ACE-Step 1.5, sur CPU si courte), contrôles (Whisper)
+               · paroles (Ministral 3 8B ; Gemma 4 26B-A4B pour l'hébreu ; sur CPU), chanson (ACE-Step 1.5, sur CPU si courte), contrôles (Whisper)
                · clip : images clés (FLUX.2 klein), animation (Wan 2.2 + LoRA 4 étapes), montage
 ```
 

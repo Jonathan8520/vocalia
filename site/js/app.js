@@ -431,7 +431,7 @@ function viewCreate() {
         ${row('Langue', langSummary(d.language, d.mix))}
         ${row('Paroles', d.mode === 'perso' ? 'les tiennes' : phraseCount(d) ? `écrites par Vocalia, avec ${phraseCount(d) > 1 ? `tes ${phraseCount(d)} phrases` : 'ta phrase'}` : 'écrites par Vocalia')}
       </dl></div>
-      <p class="muted small" style="margin-top:14px">${d.mode === 'perso' ? 'Ta chanson sera prête dans ' + minutes(songEstimate(d.duration)) + '.' : 'Les paroles arrivent dans ' + minutes((state?.lyricsEstimate || state?.estimates?.lyrics || 300) + 60) + '. Tu pourras les lire et les changer avant de créer la musique.'}</p>
+      <p class="muted small" style="margin-top:14px">${d.mode === 'perso' ? 'Ta chanson sera prête dans ' + minutes(songEstimate(d.duration)) + '.' : 'Les paroles arrivent dans ' + minutes(((d.language === 'he' && state?.lyricsEstimates?.he) || state?.lyricsEstimate || state?.estimates?.lyrics || 300) + 60) + '. Tu pourras les lire et les changer avant de créer la musique.'}</p>
       <div class="wizard-nav">
         <button class="btn btn-ghost" data-act="prev" aria-label="Étape précédente">${icon('back')}</button>
         <button class="btn btn-main" data-act="go">${icon('sparkle')} ${d.mode === 'perso' ? 'Créer ma chanson' : 'Écrire mes paroles'}</button>

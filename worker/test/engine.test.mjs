@@ -820,6 +820,50 @@ test('paroles sur CPU (LYRICS_CPU) : session sans GPU, poids GGUF, file à part,
   assert.equal(est.lyrics, DEFAULT_ESTIMATES.lyrics);
 });
 
+test('paroles entièrement en hébreu sur CPU : Gemma 4 et son cache (D22), le reste sur Ministral', async () => {
+  const env = { LYRICS_CPU: '1', MAX_RUNNING_CPU: '4', WEIGHTS_LYRICS_CPU: 'vocalia-poids-paroles-gguf', WEIGHTS_LYRICS_CPU_HE: 'vocalia-poids-paroles-gemma4' };
+  const { engine, kaggle, clock } = setup(env);
+  const before = await engine.createSong({ description: 'Pour Rivka', language: 'he' }); // réglage absent : Ministral
+  engine.env.LYRICS_CPU_HE_ENGINE = 'gemma4-cpu';
+  const he = await engine.createSong({ description: 'Pour Rivka', language: 'he' });
+  const mix = await engine.createSong({ description: 'Hanouka', language: 'fr', mix: 'he' }); // français + quelques mots
+  const fr = await engine.createSong({ description: 'Pour Paul' });
+  const state0 = await engine.state();
+  assert.equal(state0.lyricsEstimate, DEFAULT_ESTIMATES['lyrics:cpu']);
+  assert.equal(state0.lyricsEstimates.he, DEFAULT_ESTIMATES['lyrics:cpu:he']);
+  assert.equal(state0.queue.find((e) => e.target === he.id).totalSeconds, DEFAULT_ESTIMATES['lyrics:cpu:he']);
+  assert.equal(state0.queue.find((e) => e.target === fr.id).totalSeconds, DEFAULT_ESTIMATES['lyrics:cpu']);
+  for (let i = 0; i < 4; i++) await engine.tick();
+  const push = (c) => kaggle.pushes.find((p) => p.slug === c.kernel);
+  assert.equal(jobOf(push(before)).engine, 'ministral-cpu');
+  assert.deepEqual(push(before).kernelSources, ['vocalia-poids-paroles-gguf']);
+  assert.equal(jobOf(push(he)).engine, 'gemma4-cpu');
+  assert.equal(jobOf(push(he)).language, 'he');
+  assert.deepEqual(push(he).kernelSources, ['vocalia-poids-paroles-gemma4']);
+  assert.equal(push(he).gpu, false);
+  assert.equal(push(he).timeoutSeconds, 3000);
+  assert.equal(jobOf(push(mix)).engine, 'ministral-cpu');
+  assert.equal(jobOf(push(fr)).engine, 'ministral-cpu');
+
+  // Durée apprise sous sa propre clé : les paroles en français gardent la leur.
+  clock.advance(700);
+  kaggle.statuses[he.kernel] = { status: 'COMPLETE' };
+  kaggle.results[`${he.kernel}/1`] = { ok: true, meta: { lyrics: '[Verse 1]\nרבקה', title: 'רבקה', translation: 'Rivka' }, timings: {} };
+  await engine.tick();
+  assert.equal((await engine.get(he.id)).status, 'lyrics_ready');
+  const est = await engine.estimates();
+  assert.notEqual(est['lyrics:cpu:he'], DEFAULT_ESTIMATES['lyrics:cpu:he']);
+  assert.equal(est['lyrics:cpu'], DEFAULT_ESTIMATES['lyrics:cpu']);
+
+  // Nom de moteur inconnu : Ministral (le notebook prendrait sinon le moteur GPU).
+  engine.env.LYRICS_CPU_HE_ENGINE = 'gemma5-cpu';
+  assert.equal(engine.cpuLyricsEngine('he'), 'ministral-cpu');
+  // Paroles sur GPU : pas de moteur CPU, estimation des paroles sur GPU pour toutes les langues.
+  engine.env.LYRICS_CPU = '0';
+  engine.env.LYRICS_CPU_HE_ENGINE = 'gemma4-cpu';
+  assert.equal((await engine.state()).lyricsEstimates.he, DEFAULT_ESTIMATES.lyrics);
+});
+
 test('chanson sur CPU plus longue que prévu : seconde candidate annoncée, pas de retard dû à l\'affluence', async () => {
   const { engine, kaggle, clock } = setup({ MAX_RUNNING: '1', SONG_CPU: 'courte' });
   const cpuSong = await engine.createSong({ lyrics: 'Courte\nLa la', duration: 'courte' });

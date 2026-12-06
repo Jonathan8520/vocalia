@@ -54,6 +54,17 @@ class GroupsTest(unittest.TestCase):
                         self.assertRegex(d, r"^[0-9a-f]{64}$")
                         self.assertTrue(e["patterns"] is None or rel in e["patterns"])
 
+    def test_caches_gguf_alignes_sur_les_moteurs_de_paroles(self):
+        # Le moteur cherche dans le cache le dossier et le fichier qu'il connaît, à la même révision ; sinon il
+        # retéléchargerait 5 à 14 Go depuis Hugging Face à chaque demande de paroles.
+        from pipeline import lyrics
+        for group, engine in (("ministral_gguf", lyrics.MinistralCpu), ("gemma4_gguf", lyrics.Gemma4Cpu)):
+            (e,) = cache.entries(group)
+            folder, repo, fname, rev = engine.gguf
+            self.assertEqual((e["repo"], e["folder"], e["revision"]), (repo, folder, rev), group)
+            self.assertEqual(e["patterns"], [fname])
+            self.assertIn(fname, e["sha256"])
+
     def test_outils_du_clip(self):
         es = cache.entries("clip_outils")
         fi = next(e for e in es if e["kind"] == "hf" and e["folder"] == "frame-interpolation")

@@ -213,3 +213,33 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
   - Regrouper les candidates dans un seul passage du LM (la voie PyTorch d'ACE-Step les traite l'une après l'autre) : demanderait de réécrire une partie de la génération d'ACE-Step. Écarté pour l'instant.
 - **Chansons standard (3 min)** : restent sur GPU (~14 min de calcul estimées, pas encore mesurées, + l'attente) tant que le banc CPU de 3 min n'est pas mesuré. Elles passeront sur CPU (`SONG_CPU = "courte,standard"`) si elles y prennent nettement moins que les attentes mesurées.
 - **Revenir en arrière** : `SONG_CPU = ""`, puis redéployer le Worker.
+
+
+## D22. Chansons entièrement en hébreu : paroles par Gemma 4 sur CPU, avec une garde d'écriture (2026-12-06, M2)
+
+- **Retenu** : une chanson dont la langue est l'hébreu a ses paroles écrites par **Gemma 4 26B-A4B** instruit.
+  - Poids : GGUF Q4_0 QAT officiel de Google, 14,4 Go, Apache 2.0, non soumis à acceptation.
+  - Exécution : llama-cpp-python 0.3.38, dans une session Kaggle sans GPU (`LYRICS_CPU_HE_ENGINE = "gemma4-cpu"`).
+  - Cache : `vocalia-poids-paroles-gemma4` (`WEIGHTS_LYRICS_CPU_HE`), à la révision et avec l'empreinte épinglées.
+  - Mêmes consignes, mêmes contrôles et même format de sortie que Ministral.
+  - **Garde d'écriture** (`lyrics.ScriptGuard`, processeur de logits de llama.cpp) pendant l'écriture : aucune lettre ni latine ni hébraïque, et pas de lettre latine collée à un mot hébreu. Le contrôle `lyricsmetrics.stray_words` refuse ces mots s'il en passait un quand même.
+  - Tout le reste garde Ministral, y compris une chanson en français avec quelques mots d'hébreu : Ministral écrit mieux le français, et les mots hébreux y sont transcrits en lettres latines.
+- **Pourquoi** :
+  - Jury à l'aveugle (9 juges, 6 textes par modèle, voir RESULTS) :
+    - notes de 5,8 / 5,2 / 5,8 sur 10 (grammaire, naturel, fidélité), contre 2,3 / 1,8 / 2,2 pour Ministral ;
+    - meilleur texte 9 fois sur 9 ;
+    - la plupart des textes ne demandent qu'un ou deux mots corrigés.
+  - Plus rapide que Ministral sur le CPU de Kaggle : 4,7 jetons/s contre 2,7. C'est un mélange d'experts, avec ~4 milliards de paramètres actifs par jeton. Une chanson de 3 min s'écrit en 3 à 4 min.
+  - Son défaut principal, des mots dans une autre écriture (4 textes sur 6), est empêché à la source par la garde.
+- **Alternatives écartées** :
+  - **Ministral 3 8B** : fautes de genre, mots inventés, vers absurdes (deux jurys).
+  - **Qwen3-8B** : pire que Ministral (jury précédent).
+  - **DictaLM 3.0 24B** : spécialisé en hébreu, mais 24 milliards de paramètres actifs, trop lent sur CPU.
+  - **DictaLM 3.0 Nemotron 12B** : licence NVIDIA Open Model, moins simple que MIT ou Apache 2.0.
+  - **Gemma 4 sur GPU** : attente d'une T4 (B5), pour 3 à 4 min d'écriture sur CPU.
+  - **Interdire les jetons latins partout** : une chanson en hébreu garde ses balises de structure (`[Verse 1]`) et peut citer un prénom en lettres latines ; seule la lettre latine collée à un mot hébreu est interdite.
+- **Limites** :
+  - L'hébreu n'est pas encore impeccable. Le site le dit déjà et conseille de faire relire.
+  - La traduction française écrite en même temps que les paroles embellit. Une traduction littérale faite après coup (`lyrics.translate_literal`) est à l'essai. Elle ne sera branchée que si un jury la juge plus fidèle.
+  - 14,4 Go à charger (~100 s) : la demande prend ~10 min au lieu de ~7 (estimation à part, `lyrics:cpu:he`, apprise au fil des demandes).
+- **Revenir en arrière** : `LYRICS_CPU_HE_ENGINE = ""`, puis redéployer le Worker.
