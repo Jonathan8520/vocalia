@@ -214,8 +214,8 @@ But : savoir si une partie du travail peut éviter la file d'attente des T4 (B5)
   - M6 Worker déployé : mot de passe, file, API Kaggle, relais des fichiers, cron, tests ;
   - M7 site déployé : toutes les pages de la section 1, application installable.
 - **Jalons commencés** :
-  - M2 : le banc Ministral est fait et Ministral écrit les paroles en production ; les bancs de comparaison (LM d'ACE-Step, Qwen3 pour l'hébreu) attendent une T4.
-  - M4 : le pipeline de clip est écrit et testé sur CPU (396 tests ; trois revues adversariales, défauts corrigés jusqu'au commit c1709b5) ; le premier clip de 30 s attend une T4 depuis 06:04 UTC (version fc10ba3 : sans les correctifs 2a5d0d6, f8c8049 et c1709b5, qui portent sur les cas rares : redémarrage d'un serveur, rythme mesuré, échéance, reprise, suite).
+  - M2 : Ministral reste le parolier. Le LM d'ACE-Step est écarté (D19, 1 proposition sur 6 passe les contrôles). Depuis D20, les paroles sont écrites sur CPU (GGUF Q4_K_M, llama.cpp ; 5 sur 6 au banc) sans attendre de T4. Restent les bancs de l'hébreu (Qwen3 contre Ministral, mélange), qui attendent une T4.
+  - M4 : le pipeline de clip est écrit et testé sur CPU (403 tests ; quatre revues adversariales, défauts corrigés jusqu'au commit 272b694) ; le premier clip de 30 s attend une T4 depuis 06:04 UTC (version fc10ba3 : sans les correctifs 2a5d0d6 à 272b694, qui portent sur les cas rares : redémarrage d'un serveur, rythme mesuré, échéance, reprise, suite, deux GPU qui finissent en même temps).
   - M8 : historique git vérifié, README mis à jour.
 - **Prononciation du ח** : le banc `pron_bench` a tranché pour la graphie chantée « kh » (D18) ; « r », la valeur provisoire, était la pire. Écoute de Jonathan facultative.
 - **Mesures clés** :
@@ -225,11 +225,12 @@ But : savoir si une partie du travail peut éviter la file d'attente des T4 (B5)
 - **GPU consommé** : 2,28 h sur 30 h cette semaine (relevé à 05:58 UTC le 6).
 - **Fabrication des clips** : fermée sur le site (`CLIPS_READY = "0"`) tant que le premier clip réel n'est pas validé. Les demandes de clip restent gardées en file.
 - **Problèmes ouverts** :
-  - attentes de 3 à 4 h avant qu'une T4 démarre (B5) ;
+  - attentes de 3 h à près de 5 h avant qu'une T4 démarre (B5) ; atténuées pour les paroles, désormais sur CPU (D20) ;
   - session fantôme (B4) ;
   - chanson standard de 3 min pas encore mesurée de bout en bout.
 - **Prochaine étape** :
   1. analyser le clip M4 (contrôles, planches de vignettes, temps) ;
   2. tester un clip depuis le site, puis ouvrir les clips ;
   3. M5 (clip de 3 min) ;
-  4. décision M2 avec les bancs restants.
+  4. bancs de l'hébreu (Qwen3, mélange) pour finir M2 ;
+  5. surveiller la qualité des paroles sur CPU sur les premières vraies demandes.
