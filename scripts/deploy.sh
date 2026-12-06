@@ -20,12 +20,19 @@ if [[ "$what" == all || "$what" == worker ]]; then
     echo "Le commit $ref n'est pas sur origin/main : pousse d'abord (Kaggle télécharge le pipeline depuis GitHub)." >&2
     exit 1
   fi
-  (cd worker && npm test --silent && npx wrangler deploy --var "PIPELINE_REF:$ref")
+  # Déploie le code commité (celui que Kaggle télécharge à PIPELINE_REF), jamais des fichiers en cours de modification.
+  src="$(mktemp -d)"; trap 'rm -rf "$src"' EXIT
+  git archive "$ref" worker site kaggle scripts | tar -x -C "$src"
+  ln -s "$PWD/worker/node_modules" "$src/worker/node_modules"
+  (cd "$src/worker" && npm test --silent && npx wrangler deploy --var "PIPELINE_REF:$ref")
 fi
 
 if [[ "$what" == all || "$what" == pages ]]; then
   need CLOUDFLARE_API_TOKEN; need CLOUDFLARE_ACCOUNT_ID
-  (cd worker/pages && npx --prefix .. wrangler pages deploy dist --project-name vocalia-api --branch main --commit-dirty=true)
+  psrc="$(mktemp -d)"
+  git archive HEAD worker/pages | tar -x -C "$psrc"
+  (cd "$psrc/worker/pages" && npx --prefix "$OLDPWD/worker" wrangler pages deploy dist --project-name vocalia-api --branch main --commit-dirty=true)
+  rm -rf "$psrc"
 fi
 
 if [[ "$what" == all || "$what" == site ]]; then
