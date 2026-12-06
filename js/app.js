@@ -603,22 +603,34 @@ function waitingBlock(c, job, what) {
       ${late ? `<p class="eta">Bientôt</p>
       <p class="muted">Ça prend plus longtemps que prévu${job.cpu ? '' : '&nbsp;: les machines de calcul gratuites sont très demandées en ce moment'}. ${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dès que possible.</p>` : `
       <p class="eta" data-eta="${Date.now() + remaining * 1000}">${shortEta(remaining)}</p>
-      <p class="muted">${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dans <span data-eta-text>${minutes(remaining)}</span>.</p>`}
+      <p class="muted">${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dans <span data-eta-text>${minutes(remaining)}</span>.</p>
+      ${job && job.second ? '<p class="muted small">Un peu plus long que prévu&nbsp;: Vocalia vérifie que les paroles s\'entendent bien et refait la musique si besoin.</p>' : ''}`}
       <div class="progress" aria-hidden="true"><span data-progress="${total}" style="width:${Math.min(97, Math.max(4, 100 * (1 - remaining / (total + (queued ? remaining : 0)))))}%"></span></div>
       <p class="muted small">Tu peux fermer cette page&nbsp;: tout est gardé dans «&nbsp;Mes créations&nbsp;».</p>
     </div>`;
 }
 
+function tickEta() {
+  const el = $('[data-eta]');
+  if (!el) return;
+  const left = (+el.dataset.eta - Date.now()) / 1000;
+  el.textContent = left > 30 ? shortEta(left) : 'presque fini…';
+  const t = $('[data-eta-text]');
+  if (t) t.textContent = left > 30 ? minutes(left) : 'quelques instants';
+}
+
 function liveEta() {
   clearInterval(current.timer);
-  current.timer = setInterval(() => {
-    const el = $('[data-eta]');
-    if (!el) return;
-    const left = (+el.dataset.eta - Date.now()) / 1000;
-    el.textContent = left > 30 ? shortEta(left) : 'presque fini…';
-    const t = $('[data-eta-text]');
-    if (t) t.textContent = left > 30 ? minutes(left) : 'quelques instants';
-  }, 15000);
+  current.timer = setInterval(tickEta, 15000);
+}
+
+// Page restée ouverte, sans redessin : le compte à rebours est recalé sur ce qu'annonce le Worker (une seconde
+// candidate sur CPU, une file qui avance), au lieu de rester sur l'heure calculée à l'ouverture.
+function syncEta(job) {
+  const el = $('[data-eta]');
+  if (!el || !job || job.late || job.remainingSeconds == null || !state) return;
+  el.dataset.eta = String(state.fetchedAt + job.remainingSeconds * 1000);
+  tickEta();
 }
 
 function errorBlock(c) {
@@ -788,13 +800,15 @@ view.addEventListener('error', (e) => {
 }, true);
 
 // ---------- Page d'une chanson ----------
-// Traduction française écrite par le parolier pour une chanson chantée en hébreu : pour comprendre ce qui est chanté.
-// Jury à l'aveugle du 2026-12-06 (docs/RESULTS.md) : l'hébreu écrit par l'IA a des fautes et la traduction l'embellit
-// parfois ; on le dit simplement, avec le conseil de faire relire.
+// Traduction française d'une chanson chantée en hébreu, pour comprendre ce qui est chanté. Depuis D22, traduction
+// littérale faite après coup, vers par vers ; « (?) » marque un mot que le traducteur n'a pas compris (souvent un mot
+// faux). L'hébreu écrit par l'IA a des fautes : on le dit simplement, avec le conseil de faire relire.
 function translationHtml(c, heading = 'h2') {
   if (!c.translation) return '';
+  const doubt = /\(\?\)/.test(c.translation)
+    ? ' Un «&nbsp;(?)&nbsp;» marque un mot que la traduction n\'a pas compris&nbsp;: c\'est souvent un mot à corriger.' : '';
   return `<${heading}${heading === 'h2' ? ' style="margin-top:30px"' : ''}>Ce que ça veut dire</${heading}>
-    <p class="muted small">La traduction en français de ${c.status === 'ready' ? 'ta chanson' : 'ces paroles'}. Elle peut être approximative, et l'hébreu peut contenir des fautes&nbsp;: si tu peux, fais relire les paroles par quelqu'un qui parle hébreu avant d'offrir la chanson.</p>
+    <p class="muted small">La traduction en français de ${c.status === 'ready' ? 'ta chanson' : 'ces paroles'}. L'hébreu peut contenir des fautes&nbsp;: si tu peux, fais relire les paroles par quelqu'un qui parle hébreu avant d'offrir la chanson.${doubt}</p>
     <div class="lyrics-sheet translation" dir="ltr" lang="fr">${lyricsHtml(c.translation)}</div>`;
 }
 
@@ -809,11 +823,13 @@ function viewSong(id, fromPoll = false) {
   if (fromPoll && playing && !playing.paused) return;
   if (!c) return render(`${songHeader()}<div class="empty"><h2>Chanson introuvable</h2><p class="muted">Elle a peut-être été supprimée.</p></div>`, `none-${id}`);
   const job = jobFor(c);
-  const key = `${c.id}-${c.status}-${c.updatedAt}-${job ? `${job.status}-${job.machine}-${job.waitingCapacity}` : ''}`;
+  const key = `${c.id}-${c.status}-${c.updatedAt}-${job ? `${job.status}-${job.machine}-${job.waitingCapacity}-${!!job.late}-${!!job.second}` : ''}`;
   const keep = fromPoll && playing && playing.currentTime > 0 ? { src: mediaPath(playing), t: playing.currentTime } : null;
   // Même contenu qu'avant (mise à jour automatique) : on ne redessine pas, on rafraîchit seulement les liens.
-  if (fromPoll && current.key === key) freshenMedia(c);
-  else {
+  if (fromPoll && current.key === key) {
+    freshenMedia(c);
+    syncEta(job);
+  } else {
     let html = songHeader(c);
 
     if (c.status === 'lyrics_pending') {
@@ -1388,7 +1404,8 @@ function itemHtml(c) {
 function viewLibrary(_, fromPoll = false) {
   const items = state ? state.creations : [];
   // Clips en cours : leur statut (plan, heure de fin) fait partie de la clé, la liste se met à jour quand il change.
-  const clipsNow = items.filter((c) => c.kind === 'clip' && c.status === 'pending').map(statusOf).join();
+  // Paroles et musique en cours : leur statut (« dans 12 min », « bientôt ») aussi, sinon il reste figé.
+  const clipsNow = items.filter((c) => c.status === 'pending' || c.status === 'lyrics_pending' || c.status === 'song_pending').map(statusOf).join();
   const key = `lib-${items.map((c) => c.id + c.status + c.updatedAt).join('|')}-${(state?.queue || []).map((q) => q.status + (q.waitingCapacity ? 'w' : '')).join()}-${clipsNow}`;
   if (fromPoll && current.key === key) return;
   const songs = items.filter((c) => c.kind === 'song');
