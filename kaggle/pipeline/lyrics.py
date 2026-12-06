@@ -8,6 +8,8 @@ Moteur « qwen3 » : Qwen3-8B (Apache 2.0, hébreu et yiddish dans ses langues o
 les chansons en hébreu (Ministral n'annonce pas l'hébreu) ; seulement sur demande (banc d'essai).
 Moteur « qwen3-cpu » : le même Qwen3-8B en GGUF Q4_K_M officiel, avec llama.cpp sur CPU, sans mode réflexion, pour
 comparer l'hébreu à Ministral sur CPU dans les mêmes conditions (banc d'essai).
+Moteur « gemma4-cpu » : Gemma 4 26B-A4B (Apache 2.0, mélange d'experts, ~4 milliards de paramètres actifs par jeton)
+en GGUF Q4_0 officiel (QAT), avec llama.cpp sur CPU, sans réflexion ; candidat pour l'hébreu (banc d'essai).
 Type « lyrics_bench » : plusieurs descriptions d'un coup, pour comparer les moteurs (aucune donnée réelle).
 
 Langues : request.language (langue chantée, dont l'hébreu en alphabet hébreu sans nikoud) et request.mix
@@ -45,6 +47,12 @@ QWEN_GGUF_CACHE = "qwen3-8b-gguf"
 QWEN_GGUF_REPO = "Qwen/Qwen3-8B-GGUF"
 QWEN_GGUF_FILE = "Qwen3-8B-Q4_K_M.gguf"
 QWEN_GGUF_REV = "7c41481f57cb95916b40956ab2f0b139b296d974"
+# Gemma 4 26B-A4B instruit, GGUF Q4_0 entraîné pour la quantification (QAT), officiel de Google (Apache 2.0, accès
+# libre), vérifié le 2026-12-06 (docs/VERIFICATIONS.md). Architecture « gemma4 » connue du llama.cpp de 0.3.38.
+GEMMA_GGUF_CACHE = "gemma4-26b-a4b-gguf"
+GEMMA_GGUF_REPO = "google/gemma-4-26B-A4B-it-qat-q4_0-gguf"
+GEMMA_GGUF_FILE = "gemma-4-26B_q4_0-it.gguf"
+GEMMA_GGUF_REV = "d1c082be9cf3c8a514acf63b8761f4b41935842e"
 
 LANGS = {k: NAMES_FR[k] for k in ("fr", "en", "es", "it", "de", "pt", "he")}  # langues chantées
 VOICE_FR = {"femme": "une chanteuse", "homme": "un chanteur", "duo": "un duo homme et femme"}
@@ -295,7 +303,8 @@ def parse(text, keep=()):
     (chanson en hébreu) ; clés « expressions » et « translation », absentes si vides. keep : phrases demandées, jamais
     retirées par strip_directions (les expressions annoncées non plus)."""
     text = text.replace("\r\n", "\n").strip()
-    text = re.sub(r"^\s*<think>.*?</think>\s*", "", text, flags=re.S)  # réflexion de Qwen3, si elle s'invite
+    # Réflexion de Qwen3 ou de Gemma 4, si elle s'invite malgré l'invite
+    text = re.sub(r"^\s*(?:<think>.*?</think>|<\|channel>thought.*?<channel\|>)\s*", "", text, flags=re.S)
     text = re.sub(r"^```[a-z]*\n|\n```$", "", text)
     # Markdown en tête de ligne (« **TITRE:** … », « ## PAROLES ») : retiré avant tout, sinon la ligne d'en-tête
     # n'est pas reconnue et finit chantée (vu le 2026-12-06 : réponse sans « PAROLES: », en gras, avec « --- »).
@@ -483,26 +492,54 @@ class MinistralCpu(Ministral):
                                 "threads": self.threads}
 
 
-class Qwen3Cpu(MinistralCpu):
+class _PromptedCpu(MinistralCpu):
+    """GGUF sur CPU dont l'invite est écrite ici (prompt), au format officiel du modèle et sans réflexion : le modèle
+    de dialogue embarqué l'activerait (llama-cpp-python ne transmet pas enable_thinking). Jetons spéciaux de l'invite
+    lus comme tels (create_completion sans suffixe : special=True) ; BOS ajouté par llama.cpp si le modèle le veut."""
+    STOP = []
+    SAMPLING = {}
+
+    @staticmethod
+    def prompt(system, user):
+        raise NotImplementedError
+
+    def stream(self, system, user, temperature, max_new_tokens, seed):
+        for ch in self.llm.create_completion(prompt=self.prompt(system, user), temperature=temperature,
+                                             max_tokens=max_new_tokens, stream=True, seed=seed, stop=self.STOP,
+                                             **self.SAMPLING):
+            yield ch["choices"][0].get("text")
+
+
+class Qwen3Cpu(_PromptedCpu):
     """Qwen3-8B en GGUF Q4_K_M (officiel, Apache 2.0) avec llama.cpp sur CPU, sans mode réflexion : candidat pour les
-    chansons entièrement en hébreu, comparé à Ministral sur CPU dans les mêmes conditions. Le modèle de dialogue du
-    GGUF active la réflexion par défaut (pas d'enable_thinking dans llama-cpp-python) : l'invite ChatML est donc
-    écrite ici, avec le bloc de réflexion vide que produit enable_thinking=False dans le modèle officiel. Réglages
-    recommandés par Qwen sans réflexion : top_p 0,8, top_k 20."""
+    chansons entièrement en hébreu, comparé à Ministral sur CPU dans les mêmes conditions. Invite ChatML avec le bloc
+    de réflexion vide que produit enable_thinking=False dans le modèle officiel. Réglages recommandés par Qwen sans
+    réflexion : top_p 0,8, top_k 20."""
     name = "qwen3-8b-cpu"
     gguf = (QWEN_GGUF_CACHE, QWEN_GGUF_REPO, QWEN_GGUF_FILE, QWEN_GGUF_REV)
     STOP = ["<|im_end|>", "<|endoftext|>"]
+    SAMPLING = {"top_p": 0.8, "top_k": 20}
 
     @staticmethod
     def prompt(system, user):
         return (f"<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n"
                 "<|im_start|>assistant\n<think>\n\n</think>\n\n")
 
-    def stream(self, system, user, temperature, max_new_tokens, seed):
-        for ch in self.llm.create_completion(prompt=self.prompt(system, user), temperature=temperature, top_p=0.8,
-                                             top_k=20, max_tokens=max_new_tokens, stream=True, seed=seed,
-                                             stop=self.STOP):
-            yield ch["choices"][0].get("text")
+
+class Gemma4Cpu(_PromptedCpu):
+    """Gemma 4 26B-A4B (Apache 2.0) en GGUF Q4_0 QAT officiel avec llama.cpp sur CPU : candidat pour l'hébreu. Invite
+    au format du modèle de dialogue officiel (chat_template.jinja de google/gemma-4-26B-A4B-it, 2026-07-09) : tours
+    <|turn>rôle ... <turn|>, contenu rogné, et canal de réflexion vide quand enable_thinking est faux (son défaut).
+    Réglages recommandés par Google : top_p 0,95, top_k 64."""
+    name = "gemma-4-26b-a4b-cpu"
+    gguf = (GEMMA_GGUF_CACHE, GEMMA_GGUF_REPO, GEMMA_GGUF_FILE, GEMMA_GGUF_REV)
+    STOP = ["<turn|>", "<|turn>"]
+    SAMPLING = {"top_p": 0.95, "top_k": 64}
+
+    @staticmethod
+    def prompt(system, user):
+        return (f"<|turn>system\n{system.strip()}<turn|>\n<|turn>user\n{user.strip()}<turn|>\n"
+                "<|turn>model\n<|channel>thought\n<channel|>")
 
 
 class AceStepLM:
@@ -535,7 +572,7 @@ class AceStepLM:
 
 def _engine(name):
     return {"acestep": AceStepLM, "qwen3": Qwen3, "ministral-cpu": MinistralCpu,
-            "qwen3-cpu": Qwen3Cpu}.get(name, Ministral)()
+            "qwen3-cpu": Qwen3Cpu, "gemma4-cpu": Gemma4Cpu}.get(name, Ministral)()
 
 
 def write_checked(engine, p, tries=3):

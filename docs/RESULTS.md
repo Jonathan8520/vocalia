@@ -189,6 +189,24 @@ Même moteur que ci-dessus (Ministral 3 8B GGUF Q4_K_M, 4 fils), descriptions de
   - contrôles : 1 sur 6 au départ, presque toujours pour « trop de vers longs ». L'estimation des syllabes en hébreu (sans voyelles écrites) compte en moyenne **1,7 syllabe de trop par vers** (9 vers comptés à la main). Le seuil sur l'estimation passe donc de 12 à 14 en hébreu (commit `b70344f`). Rejoué : **4 sur 6** ;
   - à la lecture, l'hébreu est faible : accords de genre erronés, quelques mots inventés. Le Q4 sur CPU n'y est peut-être pas pour rien. Une comparaison avec Qwen3 sur GPU attend une T4 (M2, décision de l'hébreu à venir). En attendant, les chansons en hébreu restent possibles mais à relire.
 
+## Hébreu : Qwen3 contre Ministral, jury à l'aveugle (2026-12-06)
+
+- **Banc `vocalia-dev-paroles-he-qwen3-cpu`** (sans GPU) : Qwen3-8B GGUF Q4_K_M officiel, mêmes 3 descriptions × 2 essais que Ministral sur CPU.
+  - 2,9 à 3,0 jetons/s, soit 152 à 454 s par proposition ; modèle téléchargé depuis Hugging Face (pas de cache).
+  - Contrôles automatiques : **6 sur 6** (Ministral : 4 sur 6).
+- **Jury à l'aveugle** : 9 juges (3 descriptions × 3 angles : grammaire et lexique, naturel de chanson, fidélité et traduction). Les 12 textes ont été rendus anonymes (A à D, ordre tiré au hasard), sans que les juges sachent quel modèle avait écrit quoi. Notes sur 10 :
+
+| Modèle | Grammaire | Naturel | Fidélité et traduction | Meilleur texte | Utilisable tel quel |
+|---|---|---|---|---|---|
+| Ministral 3 8B (GGUF Q4_K_M) | 3,2 | 3,3 | 3,9 | 9 fois sur 9 | 0 sur 18 |
+| Qwen3-8B (GGUF Q4_K_M) | 2,1 | 1,5 | 1,6 | 0 sur 9 | 0 sur 18 |
+
+- **Lecture** :
+  - Qwen3 passe mieux les contrôles automatiques, mais il écrit pire : vers très répétitifs, images absurdes. Les contrôles comptent la forme (structure, longueur des vers, alphabet), pas la langue.
+  - Ministral fait des fautes de genre (« אתה » avec un verbe féminin), invente des mots, se trompe d'état construit.
+  - **Les traductions françaises embellissent** : elles ajoutent les éléments demandés absents de l'hébreu et masquent des mots déplacés (« souffrance », « deuil », « ton oncle le scélérat » traduit « ton doudou lapin »). La mère, qui ne lit pas l'hébreu, croirait que la chanson dit ce qu'elle ne dit pas.
+- **Conséquence** : Qwen3-8B écarté. Aucun modèle de 8 milliards de paramètres quantifié ne suffit pour une chanson entièrement en hébreu. Essai suivant : Gemma 4 26B-A4B (Apache 2.0, mélange d'experts, ~4 milliards de paramètres actifs, donc rapide sur CPU), banc `vocalia-dev-paroles-he-gemma4-cpu` lancé à 11:15 UTC, puis même jury.
+
 ## Chanson sur CPU : ACE-Step en float32 (2026-12-06, D21)
 
 Notebook `vocalia-dev-chanson-cpu` (v1), **sans GPU**, chanson courte (60 s), paroles fournies (anniversaire, texte de test), 2 candidates, code au commit `86554a7`. ACE-Step choisit lui-même le float32 sur CPU (le bfloat16 y est émulé) ; DiT, LM 1.7B et Whisper sur les 4 processeurs (`torch.set_num_threads(4)`, 2 par défaut).

@@ -136,10 +136,28 @@ class MinistralCpuTest(unittest.TestCase):
                                                     local_dir="/tmp/vocalia/" + lyrics.QWEN_GGUF_CACHE)
         self.assertEqual(e.source, "huggingface")
 
+    def test_gemma4_cpu_sans_reflexion(self):
+        PROMPTS.clear()
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, lyrics.GEMMA_GGUF_FILE), "wb").close()
+            with mock.patch.object(lyrics, "find_input_dir", return_value=d) as f:
+                e = lyrics.Gemma4Cpu(threads=4)
+            f.assert_called_with(lyrics.GEMMA_GGUF_CACHE)
+        text, _ = e.generate(" Tu es parolier.\n", "Une chanson ", 0.8, 900)
+        self.assertEqual(text, "TITRE: שיר\nPAROLES:\n[Verse 1]")
+        p = PROMPTS[-1]
+        self.assertEqual(p["prompt"], "<|turn>system\nTu es parolier.<turn|>\n<|turn>user\nUne chanson<turn|>\n"
+                                      "<|turn>model\n<|channel>thought\n<channel|>")
+        self.assertEqual((p["top_p"], p["top_k"], p["stop"]), (0.95, 64, ["<turn|>", "<|turn>"]))
+        with mock.patch.object(lyrics, "Gemma4Cpu", return_value="g") as m:
+            self.assertEqual(lyrics._engine("gemma4-cpu"), "g")
+        m.assert_called_once_with()
+
     def test_reflexion_retiree_des_paroles(self):
-        r = lyrics.parse("<think>\nJe réfléchis.\n</think>\n\nTITRE: Le jardin\nPAROLES:\n[Verse 1]\nUn vers ici")
-        self.assertEqual(r["title"], "Le jardin")
-        self.assertNotIn("réfléchis", r["lyrics"])
+        for head in ("<think>\nJe réfléchis.\n</think>\n\n", "<|channel>thought\nJe réfléchis.\n<channel|>"):
+            r = lyrics.parse(head + "TITRE: Le jardin\nPAROLES:\n[Verse 1]\nUn vers ici")
+            self.assertEqual(r["title"], "Le jardin")
+            self.assertNotIn("réfléchis", r["lyrics"])
 
 
 if __name__ == "__main__":
