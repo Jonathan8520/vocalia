@@ -211,7 +211,7 @@ class Hebrew(unittest.TestCase):
         self.assertEqual(lm.analyze("[Verse]\nגַּם זוּ לְטוֹבָה", "he")["stray_words"], [])
         # Signes sans écriture propre (revue du 2026-12-06) : indicateurs ordinaux, lettres modificatives, exposants.
         for ok in ("Feliz 80º aniversário", "A 1ª vez que te vi", "Le 1ᵉʳ janvier", "Inshaʾallah", "Lʼamour",
-                   "Dix m² de jardin", "Henri Ⅱ et ½ gâteau"):
+                   "Dix m² de jardin", "Henri Ⅱ et ½ gâteau", "My 2ⁿᵈ chance", "x au carré, 2ⁱ", "5 µg de sucre"):
             self.assertEqual(lm.stray_words([ok]), [], ok)
         # Une vraie écriture étrangère, même en lettre modificative, reste signalée ; suffixe hébreu collé aussi.
         self.assertEqual(lm.stray_words(["Привет", "selfieים", "аᵸ"]), ["привет", "selfieים", "аᵸ"])

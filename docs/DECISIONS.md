@@ -200,6 +200,7 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
 - **Retenu** : les chansons **courtes** (environ 1 min) sont faites dans une session Kaggle **sans GPU** (`SONG_CPU = "courte"` dans `worker/wrangler.toml`).
   - ACE-Step 1.5 (DiT, LM 1.7B) et Whisper en float32 sur les 4 processeurs ; mêmes poids (`vocalia-poids-chanson`), mêmes contrôles, même résultat pour le site.
   - Sur CPU, les candidates sont faites **une par une** : la seconde seulement si la première échoue aux contrôles (`song.generate_until_pass`). Sur GPU, rien ne change : 2 candidates, puis la meilleure.
+  - Estimation affichée (Worker, revue du 2026-12-06) : celle d'une candidate réussie du premier coup. Passé 1,15 fois ce temps, le site annonce une seconde candidate (« Un peu plus long que prévu… ») : durée totale multipliée par 1,6 pour 1 min de musique, 1,85 pour 3 min (le temps d'une candidate croît avec la durée, pas le temps fixe). L'estimation apprise ramène une session à deux candidates à une seule, et ignore une session dont la seconde a été tentée puis abandonnée.
   - Le Worker garde une place CPU pour les paroles (`MAX_RUNNING_SONG_CPU`, défaut : `MAX_RUNNING_CPU − 1`) et annonce une attente honnête.
   - Mémoire vive (31 Go, tout en float32) : ACE-Step est libéré avant les paroles synchronisées, et Whisper avant une seconde candidate. Sans cela, la première chanson de test a été tuée (voir RESULTS, « Chanson sur CPU »).
 - **Pourquoi** :

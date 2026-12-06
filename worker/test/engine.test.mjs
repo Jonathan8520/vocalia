@@ -431,24 +431,32 @@ test('chanson en hébreu : traduction française gardée avec ses paroles, effac
   const s = await engine.createSong({ description: 'Pour maman', language: 'he' });
   assert.equal(s.translation, '');
   await engine.tick();
-  await complete(ctx, s.kernel, { meta: { lyrics: '[בית]\nאמא שלי', title: 'Ima', translation: '[Couplet]\nMa maman' } });
+  await complete(ctx, s.kernel, { meta: { lyrics: '[בית]\nאמא שלי', title: 'Ima', translation: '[Couplet]\nMa maman', translation_kind: 'litterale' } });
   let c = await engine.get(s.id);
   assert.equal(c.status, 'lyrics_ready');
   assert.equal(c.translation, '[Couplet]\nMa maman');
+  assert.equal(c.translationKind, 'litterale');
   assert.equal(c.lyricsOptions[0].translation, '[Couplet]\nMa maman');
   // Autres paroles (sans traduction), puis retour à la première version : sa traduction revient.
   await engine.newLyrics(s.id);
   await engine.tick();
   await complete(ctx, s.kernel, { meta: { lyrics: '[בית]\nתודה אמא', title: 'Toda' } });
   c = await engine.get(s.id);
-  assert.equal(c.translation, '');
+  assert.deepEqual([c.translation, c.translationKind], ['', '']);
+  // Traduction littérale écartée : celle d'origine, signalée comme telle (le site la dit « approximative »).
+  await engine.newLyrics(s.id);
+  await engine.tick();
+  await complete(ctx, s.kernel, { meta: { lyrics: '[בית]\nשלום', title: 'Shalom', translation: 'Bonjour', translation_kind: 'origine' } });
+  c = await engine.get(s.id);
+  assert.deepEqual([c.translation, c.translationKind], ['Bonjour', 'origine']);
   c = await engine.chooseLyrics(s.id, 0);
   assert.equal(c.translation, '[Couplet]\nMa maman');
+  assert.equal(c.translationKind, 'litterale');
   // Mêmes paroles : traduction gardée ; paroles modifiées : traduction effacée.
   c = await engine.saveLyrics(s.id, { lyrics: '[בית]\nאמא שלי', title: 'Ima' });
   assert.equal(c.translation, '[Couplet]\nMa maman');
   c = await engine.saveLyrics(s.id, { lyrics: '[בית]\nאמא שלי היקרה' });
-  assert.equal(c.translation, '');
+  assert.deepEqual([c.translation, c.translationKind], ['', '']);
 });
 
 
@@ -883,21 +891,27 @@ test('chanson sur CPU plus longue que prévu : seconde candidate annoncée, pas 
   assert.equal(c.second, false);
   assert.equal(c.totalSeconds, T);
   assert.equal((await q(gpuSong.id)).cpu, false);
-  // Juste après l'estimation : la seconde candidate est comptée, la demande n'est pas en retard. La durée prévue
+  // Un peu après l'estimation (moyenne apprise) : encore une seule candidate, un peu plus lente ; ni seconde
+  // candidate ni retard, plancher d'une minute (revue du 2026-12-06).
+  clock.advance(Math.round(1.05 * T) - 60);
+  c = await q(cpuSong.id);
+  assert.deepEqual([c.second, c.late, c.totalSeconds, c.remainingSeconds], [false, false, T, 60]);
+  // Passé 1,15 de l'estimation : la seconde candidate est comptée, la demande n'est pas en retard. La durée prévue
   // (totalSeconds, barre du site) suit, pour que la barre ne retombe pas à 40 % (revue du 2026-12-06).
-  clock.advance(T + 120);
+  clock.advance(Math.round(0.15 * T));
+  const el = Math.round(1.05 * T) - 60 + Math.round(0.15 * T) + 60; // 60 : démarrage compté dans l'estimation
   c = await q(cpuSong.id);
   assert.equal(c.late, false);
   assert.equal(c.second, true);
   assert.equal(c.totalSeconds, Math.round(1.6 * T));
-  assert.equal(c.remainingSeconds, Math.round(1.6 * T - (T + 120 + 60))); // 60 : démarrage compté dans l'estimation
+  assert.equal(c.remainingSeconds, Math.round(1.6 * T - el));
   assert.equal((await q(gpuSong.id)).second, false);
   // Au-delà de 1,6 × 1,15 de l'estimation : en retard, comme une chanson sur GPU au-delà de 1,15.
-  clock.advance(Math.round(T * 0.8));
+  clock.advance(Math.round(T * 0.7));
   c = await q(cpuSong.id);
   assert.equal(c.late, true);
   assert.equal(c.remainingSeconds, 300);
-  assert.equal((await q(gpuSong.id)).late, (T + 120 + Math.round(T * 0.8) + 60) > G * 1.15);
+  assert.equal((await q(gpuSong.id)).late, (el + Math.round(T * 0.7)) > G * 1.15);
 });
 
 test('seconde candidate sur CPU : la chanson en file derrière attend aussi, l\'estimation apprise reste d\'une candidate', async () => {
@@ -912,7 +926,7 @@ test('seconde candidate sur CPU : la chanson en file derrière attend aussi, l\'
   clock.advance(300);
   await engine.tick();
   const T = DEFAULT_ESTIMATES['song:courte:cpu'];
-  clock.advance(T + 100);
+  clock.advance(Math.round(1.2 * T));
   const st = await engine.state();
   const qa = st.queue.find((e) => e.target === a.id);
   const qb = st.queue.find((e) => e.target === b.id);
@@ -922,7 +936,7 @@ test('seconde candidate sur CPU : la chanson en file derrière attend aussi, l\'
   // B part quand A finit (seconde candidate comprise), puis prend T : plus de « prête 15 min après A ».
   assert.equal(qb.remainingSeconds, qa.remainingSeconds + T + 60);
   // A finit avec 2 candidates, en ~1,6 T : ramenée à une candidate, l'estimation apprise reste T.
-  clock.advance(Math.round(0.6 * T) - 100 - 60); // fin à 1,6 T du démarrage (60 s de démarrage comptées)
+  clock.advance(Math.round(1.6 * T) - Math.round(1.2 * T) - 60); // fin à 1,6 T du démarrage (60 s de démarrage comptées)
   kaggle.statuses[a.kernel] = { status: 'COMPLETE' };
   kaggle.results[`${a.kernel}/1`] = { ok: true, outputs: { audio: 'chanson.mp3' }, meta: { duration_s: 60 },
     qa: { candidates: [{ verdict: { pass: false } }, { verdict: { pass: true }, intelligibility: { recall: 0.8 } }], chosen: 1 } };
@@ -931,6 +945,42 @@ test('seconde candidate sur CPU : la chanson en file derrière attend aussi, l\'
   assert.equal((await engine.get(a.id)).qa.candidates, 2);
   const learned = (await engine.estimates())['song:courte:cpu'];
   assert.ok(Math.abs(learned - T) <= 0.03 * T, `appris ${learned} s pour T = ${T} s`);
+});
+
+test('chanson sur CPU : seconde candidate abandonnée non apprise ; chanson standard, rapport de sa propre durée', async () => {
+  const { engine, kaggle, clock } = setup({ SONG_CPU: 'courte,standard', LYRICS_CPU: '1', MAX_RUNNING_CPU: '3' });
+  const a = await engine.createSong({ lyrics: 'Courte\nLa la', duration: 'courte' });
+  const b = await engine.createSong({ lyrics: 'Longue\nLa la la', duration: 'standard' });
+  await engine.generateSong(a.id);
+  await engine.generateSong(b.id);
+  await engine.tick();
+  await engine.tick();
+  clock.advance(300);
+  await engine.tick();
+  const T = DEFAULT_ESTIMATES['song:courte:cpu'];
+  const S = DEFAULT_ESTIMATES['song:standard:cpu'];
+  // Standard passée 1,15 de son estimation : seconde candidate comptée avec le rapport d'une chanson de 3 min.
+  clock.advance(Math.round(1.2 * S));
+  const qb = (await engine.state()).queue.find((e) => e.target === b.id);
+  assert.equal(qb.status, 'running');
+  assert.deepEqual([qb.second, qb.late, qb.totalSeconds], [true, false, Math.round(1.85 * S)]);
+  // A : seconde candidate tentée puis impossible (GenerationFailed) ; une seule candidate rapportée. Sa durée
+  // n'est ni celle d'une candidate ni celle de deux : l'estimation ne bouge pas.
+  kaggle.statuses[a.kernel] = { status: 'COMPLETE' };
+  kaggle.results[`${a.kernel}/1`] = { ok: true, outputs: { audio: 'chanson.mp3' },
+    meta: { duration_s: 60, batches: { calls: 2, stopped: 'GenerationFailed: x' } },
+    qa: { candidates: [{ verdict: { pass: false } }], chosen: 0 } };
+  await engine.tick();
+  assert.equal((await engine.get(a.id)).status, 'ready');
+  assert.equal((await engine.estimates())['song:courte:cpu'], T);
+  // B finit avec 2 candidates en 1,85 S : ramenée à une candidate, l'estimation apprise reste S.
+  clock.advance(Math.round(1.85 * S) - Math.round(1.2 * S) - 60);
+  kaggle.statuses[b.kernel] = { status: 'COMPLETE' };
+  kaggle.results[`${b.kernel}/1`] = { ok: true, outputs: { audio: 'chanson.mp3' }, meta: { duration_s: 180 },
+    qa: { candidates: [{ verdict: { pass: false } }, { verdict: { pass: true } }], chosen: 1 } };
+  await engine.tick();
+  const learned = (await engine.estimates())['song:standard:cpu'];
+  assert.ok(Math.abs(learned - S) <= 0.03 * S, `appris ${learned} s pour S = ${S} s`);
 });
 
 test('musique sur CPU (SONG_CPU) : durées listées seulement, mêmes poids, file et estimation à part', async () => {

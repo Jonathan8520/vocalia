@@ -98,9 +98,15 @@ const CLIP_RESTART_FIXED_S = 1500;
 // Jobs terminés : supprimés après 30 jours (une fois par jour), sauf ceux qu'une création désigne encore.
 const JOB_KEEP_MS = 30 * 864e5;
 const JOB_PURGE_EVERY_MS = 864e5;
-// Chanson sur CPU qui refait une candidate : durée totale ≈ 1,6 × celle d'une candidate réussie du premier coup
-// (banc vocalia-dev-chanson-cpu : ~18 min par candidate de 1 min, plus ~8 min fixes, soit ~45 contre ~27 min).
-const CPU_SONG_SECOND = 1.6;
+// Chanson sur CPU qui refait une candidate : durée totale / celle d'une candidate réussie du premier coup, soit
+// (F + 2C) / (F + C), F le temps fixe et C le temps d'une candidate, qui croît avec la durée de la musique.
+// 1 min : ~8 min fixes + ~18 min par candidate (banc vocalia-dev-chanson-cpu), ~45 contre ~27 min.
+// 3 min : ~5 à 8 min fixes + ~53 min par candidate (RESULTS, « Chanson standard sur CPU »), ~1 h 50 contre ~60 min.
+const CPU_SONG_SECOND = { courte: 1.6, standard: 1.85 };
+const cpuSongSecond = (j) => CPU_SONG_SECOND[j.variant] || CPU_SONG_SECOND.standard;
+// Marge avant de supposer une seconde candidate : l'estimation apprise est une moyenne, et une chanson réussie du
+// premier coup la dépasse une fois sur deux, de peu (même tolérance que le retard sur GPU ; revue du 2026-12-06).
+const CPU_SONG_SECOND_AFTER = 1.15;
 const START_OVERHEAD_S = 60; // de « Créer » au démarrage de la machine quand Kaggle a une place libre (mesuré : ~1 min)
 const ACTIVE_INDEX = 'meta:active'; // ids des jobs en attente ou en cours (seuls relus à chaque passage)
 
@@ -541,6 +547,7 @@ export class Engine {
         song.lyricsSource = imported ? 'perso' : song.lyricsSource === 'ia' ? 'ia-modifiees' : song.lyricsSource || 'perso';
         song.lyricsTiming = null;
         song.translation = ''; // la traduction ne correspond plus aux paroles changées
+        song.translationKind = '';
       }
       song.lyrics = l;
     }
@@ -554,7 +561,7 @@ export class Engine {
     const song = await this.get(id);
     const opt = song.lyricsOptions[index];
     if (!opt || song.status !== 'lyrics_ready') throw new UserError('Version de paroles introuvable');
-    Object.assign(song, { lyrics: opt.lyrics, title: opt.title || song.title, caption: opt.caption || song.caption, translation: opt.translation || '', lyricsSource: 'ia', lyricsTiming: null, updatedAt: this.now() });
+    Object.assign(song, { lyrics: opt.lyrics, title: opt.title || song.title, caption: opt.caption || song.caption, translation: opt.translation || '', translationKind: opt.translation ? opt.translationKind || 'origine' : '', lyricsSource: 'ia', lyricsTiming: null, updatedAt: this.now() });
     await this.store.put(`c:${id}`, song);
     return song;
   }
@@ -1114,7 +1121,10 @@ export class Engine {
     const c = await this.store.get(`c:${job.target}`);
     job.status = 'done';
     job.finishedAt = this.now();
-    job.result = { timings: result.timings, qa: summarizeQa(result.qa) };
+    // stopped : chanson sur CPU dont la seconde candidate a été tentée puis abandonnée (song.generate_until_pass,
+    // meta.batches.stopped) ; sa durée n'est ni celle d'une candidate ni celle de deux (learn l'ignore).
+    const stopped = !!(result.meta && result.meta.batches && result.meta.batches.stopped);
+    job.result = { timings: result.timings, qa: summarizeQa(result.qa), ...(stopped ? { stopped: true } : {}) };
     await this.store.put(`j:${job.id}`, lightJob(job));
     await this.learn(job);
     if (!c) return; // supprimée entre-temps
@@ -1122,10 +1132,13 @@ export class Engine {
     if (job.kind === 'lyrics') {
       const opt = { lyrics: m.lyrics || '', title: m.title || '', caption: m.caption || '', source: 'ia' };
       // Chanson en hébreu : traduction française des paroles, pour qu'elle comprenne ce qui est chanté.
+      // translationKind : 'litterale' (faite après coup, vers par vers, D22) ou 'origine' (écrite avec les paroles,
+      // qui embellit) ; le site ne dit « approximative » que pour la seconde.
       const translation = clampText(m.translation, 4000);
-      if (translation) opt.translation = translation;
+      const translationKind = translation ? (m.translation_kind === 'litterale' ? 'litterale' : 'origine') : '';
+      if (translation) Object.assign(opt, { translation, translationKind });
       c.lyricsOptions = [...(c.lyricsOptions || []), opt].slice(-6);
-      Object.assign(c, { lyrics: opt.lyrics, title: opt.title || c.title || titleFromLyrics(opt.lyrics), caption: opt.caption, translation, lyricsSource: 'ia', lyricsTiming: null, status: 'lyrics_ready' });
+      Object.assign(c, { lyrics: opt.lyrics, title: opt.title || c.title || titleFromLyrics(opt.lyrics), caption: opt.caption, translation, translationKind, lyricsSource: 'ia', lyricsTiming: null, status: 'lyrics_ready' });
     } else if (job.kind === 'song') {
       c.audio = { version: job.version, file: (result.outputs || {}).audio || 'chanson.mp3', durationS: m.duration_s || null, sizeBytes: (result.outputs || {}).size_bytes || null };
       c.qa = summarizeQa(result.qa);
@@ -1371,8 +1384,10 @@ export class Engine {
       : (job.finishedAt - job.startedAt) / 1000 + 30;
     // Chanson sur CPU faite en plusieurs candidates (la première a échoué aux contrôles) : ramenée à une seule, pour
     // que l'estimation reste celle d'une réussite du premier coup (expectedRunS y ajoute la seconde au besoin).
+    // Seconde candidate tentée puis abandonnée (stopped) : durée ni d'une ni de deux candidates, pas apprise.
+    if (isCpuSong(job) && job.result && job.result.stopped) return;
     const n = isCpuSong(job) ? Number(job.result && job.result.qa && job.result.qa.candidates) || 1 : 1;
-    if (n > 1) measured /= 1 + (CPU_SONG_SECOND - 1) * (n - 1);
+    if (n > 1) measured /= 1 + (cpuSongSecond(job) - 1) * (n - 1);
     const prev = est[key] || DEFAULT_ESTIMATES[key] || measured;
     est[key] = Math.round(prev * 0.6 + measured * 0.4);
     await this.store.put('meta:estimates', est);
@@ -1767,8 +1782,10 @@ export function estimateKey(job) {
 const runElapsedS = (j, now) => (j.runningAt ? (now - j.runningAt) / 1000 + START_OVERHEAD_S : 0);
 // Durée prévue d'un job en cours. Chanson sur CPU (D21) : l'estimation apprise est celle d'une candidate réussie du
 // premier coup (learn la ramène à cela) ; passé ce temps, le notebook en fait sans doute une seconde (la première a
-// échoué aux contrôles), soit CPU_SONG_SECOND fois plus en tout. On l'annonce au lieu de déclarer la demande en retard.
-const expectedRunS = (j, total, elapsed) => (isCpuSong(j) && elapsed > total ? total * CPU_SONG_SECOND : total);
+// échoué aux contrôles), soit cpuSongSecond fois plus en tout. On l'annonce au lieu de déclarer la demande en retard,
+// passé une marge (CPU_SONG_SECOND_AFTER) : jusque-là, c'est une candidate un peu plus lente que la moyenne.
+const expectedRunS = (j, total, elapsed) =>
+  (isCpuSong(j) && elapsed > total * CPU_SONG_SECOND_AFTER ? total * cpuSongSecond(j) : total);
 
 // Moteurs de paroles sur CPU connus du notebook (lyrics._engine).
 export const CPU_LYRICS_ENGINES = ['ministral-cpu', 'gemma4-cpu'];

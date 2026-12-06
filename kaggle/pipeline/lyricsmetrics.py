@@ -112,14 +112,17 @@ _MODIFIER_SCRIPTS = ("CYRILLIC", "GREEK", "ARABIC", "HANGUL", "KATAKANA", "HIRAG
 
 def letter_script(c):
     """Écriture d'un caractère : "he" (hébreu, yiddish), "latin", "neutral" (sans écriture propre : indicateurs
-    ordinaux º ª, lettres modificatives ʼ ʾ ᵉ ʳ, chiffres non décimaux ² ½ Ⅱ) ou "other" (arabe, coréen, thaï,
+    ordinaux º ª, lettres modificatives ʼ ʾ ᵉ ʳ ⁿ, µ, chiffres non décimaux ² ½ Ⅱ) ou "other" (arabe, coréen, thaï,
     cyrillique...)."""
     if tn.HE_LETTER.match(c):
         return "he"
     name = unicodedata.name(c, "")
     if name.startswith("LATIN"):
         return "latin"
+    # Exposants latins « ⁿ » « ⁱ » (2ⁿᵈ : nommés SUPERSCRIPT LATIN, pas MODIFIER LETTER) et « µ » (MICRO SIGN) :
+    # neutres aussi (revue du 2026-12-06).
     if (not unicodedata.category(c).startswith("L") or "ORDINAL INDICATOR" in name
+            or name.startswith("SUPERSCRIPT LATIN") or name == "MICRO SIGN"
             or (name.startswith("MODIFIER LETTER") and not any(x in name for x in _MODIFIER_SCRIPTS))):
         return "neutral"
     return "other"
