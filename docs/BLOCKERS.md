@@ -29,3 +29,11 @@ Chaque entrée : ce qui bloque, ce qui a été tenté, ce dont Jonathan a besoin
 - **Effet** : une seule T4 utilisable pendant ces périodes. Pour la mère : sa demande attend « En attente d'une machine », sans échec, et part dès qu'une place se libère (comportement du Worker vérifié).
 - **Hypothèse** : notebook supprimé (corbeille du Worker ou essai d'hier) dont la session reste comptée jusqu'à sa fin ; ou une ancienne version remplacée encore en file.
 - **Action de Jonathan** (facultative) : en se connectant au compte de sa mère sur kaggle.com, regarder « Your Work → Notebooks → Active / Sessions » et arrêter une session qui n'a rien à faire là. Le Worker ne supprime plus de notebook encore en cours (voir le chantier Worker du clip).
+
+### B5. Longues files d'attente des GPU Kaggle (2026-12-06)
+
+- **Constat (mesuré)** : un notebook GPU attend souvent plusieurs heures avant de démarrer. Samedi 5 au soir, deux notebooks ont attendu 3 h 43 et ~4 h. Dimanche 6 : le banc de prononciation a attendu 3 h 05 (02:43 → 05:48 UTC). La chanson de test de 3 min, demandée par le site, attend depuis 03:23 UTC (plus de 2 h 30 à 05:56). Un notebook sans GPU démarre, lui, en quelques secondes. La file dépend de la demande de tous les utilisateurs de Kaggle, pas de notre quota.
+- **Effet** : l'objectif « chanson en moins de 15 minutes, démarrage compris » (CLAUDE.md, section 5) ne peut pas être garanti. Une fois la machine obtenue, une chanson standard prend environ 14 min.
+- **Fait** : le Worker ne fait plus échouer une demande qui attend une machine ; il patiente jusqu'à 12 h (D17). Après 3 min d'attente côté Kaggle, le site affiche « En attente d'une machine · Bientôt » au lieu d'un compte à rebours mensonger. L'estimation apprise ne compte que le temps de calcul réel, pas l'attente.
+- **Pistes non retenues** : payer un accès prioritaire (exclu, section 2) ; un autre fournisseur de GPU (la section 2 réserve le calcul au compte Kaggle de la mère) ; garder une session ouverte en permanence (interdit par la méthode de travail et gaspille le quota).
+- **Action de Jonathan** : rien d'obligatoire. Prévenir sa mère qu'une chanson peut arriver en quelques minutes comme en quelques heures selon l'affluence sur Kaggle, et qu'elle n'a pas besoin de garder la page ouverte.
