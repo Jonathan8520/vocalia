@@ -153,7 +153,7 @@ class Job:
     def run(self, fn):
         try:
             fn(self)
-            self.result["ok"] = True
+            self.result["ok"] = not self.result.get("partial", False)
         except Exception as e:  # le Worker lit l'erreur dans result.json
             traceback.print_exc()
             self.result["error"] = f"{type(e).__name__}: {e}"[:2000]
