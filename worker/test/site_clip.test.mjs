@@ -5,10 +5,10 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { clipSeconds as workerClipSeconds, cleanImportTitle as workerTitle, DEFAULT_ESTIMATES } from '../src/engine.js';
-import { clipSeconds } from '../../site/js/ui.js';
+import { clipSeconds, minutes } from '../../site/js/ui.js';
 import {
-  activeQueue, cap, cleanImportTitle, clipStage, clipsLeft, hourFr, importLanguage, karaokeOf, keysGridHtml, KEYS_FIRST, LYRICS_HEADER_MAX, lyricsHeader,
-  quotaTooLow, readyAtOf, readyFr, stageBars, stagesHtml, startsFr, whenFr,
+  activeQueue, cap, cleanImportTitle, clipStage, clipsLeft, hourFr, importLanguage, KARAOKE_MISSED, karaokeNote, karaokeOf, keyLabel, keysGridHtml, keysOf, KEYS_FIRST,
+  LYRICS_HEADER_MAX, lyricsHeader, quotaTooLow, readyAtOf, readyFr, stageBars, stagesHtml, startsFr, whenFr,
 } from '../../site/js/clip.js';
 
 const at = (iso) => Date.parse(iso);
@@ -22,12 +22,19 @@ test('estimation d’un clip : le site calcule comme le Worker (formule de dépa
     { 'clip:mesures': 2 }, { 'clip:mesures': 5, 'clip:base': 1380, 'clip:par_plan': 288, 'clip:post': 203 },
     { 'clip:mesures': 3, 'clip:base': 2000, 'clip:par_plan': 900, 'clip:post': 600 }, // plafond de plans atteint
     { 'clip:base': -5, 'clip:minute': 'x', 'clip:post': Infinity, 'clip:mesures': '2' },
+    { 'clip:par_plan': 290 }, { 'clip:par_plan': 150, 'clip:minute': 6000 }, { 'clip:phase1': 3600 }, { 'clip:phase1': 900, 'clip:par_plan': 600 },
+    { 'clip:phase1': -1, 'clip:par_plan': 'x' }, { 'clip:mesures': 1, 'clip:phase1': 2500, 'clip:par_plan': 400, 'clip:base': 1500 },
   ];
-  const durations = [null, undefined, 0, -3, 'abc', '150', 20, 30, 59.5, 60, 64, 90, 179.98, 180, 240, 300, 420, 480, 600];
+  const durations = [null, undefined, 0, -3, 'abc', '150', 20, 30, 59.5, 60, 64, 75, 90, 120, 179.98, 180, 240, 300, 420, 480, 600];
   for (const est of ests) for (const d of durations) assert.equal(clipSeconds(est, d), workerClipSeconds(est, d), `${JSON.stringify(est)} / ${d}`);
-  // Valeurs repères du document de conception (4.5, contrat 6) : 3 min → 4 h ; jamais plus de 7 h + finition × minutes.
-  assert.equal(clipSeconds({}, 180), 1200 + 4400 * 3);
-  assert.ok(clipSeconds({}, 480) <= 7 * 3600 + 190 * 8);
+  // Valeurs repères : 3 min → la plus prudente de la formule de départ (1 200 + 4 400 × 3 = 4 h) et des deux phases
+  // prévues au rythme M3 (2 100 s d'images + 1 500 s de redémarrage + 32 plans × 425 s + 570 s de montage ≈ 4,9 h) ;
+  // jamais plus de 7 h + finition × minutes.
+  assert.equal(clipSeconds({}, 180), 2100 + 1500 + 32 * 425 + 570);
+  assert.equal(clipSeconds({ 'clip:par_plan': 290 }, 180), 1200 + 4400 * 3, 'ordonnancement « experts » : la formule de départ reste la plus prudente');
+  // 8 min : les deux étapes prévues dépassent 7 h + finition × minutes (plafond de la seule formule de départ).
+  assert.ok(clipSeconds({}, 480) > 7 * 3600 + 190 * 8);
+  assert.ok(clipSeconds({}, 480) <= 9 * 3600 - 1200);
 });
 
 test('titre d’un import : le site nettoie le nom du fichier comme le Worker', () => {
@@ -40,6 +47,32 @@ test('titre d’un import : le site nettoie le nom du fichier comme le Worker', 
   ];
   for (const n of names) assert.equal(cleanImportTitle(n), workerTitle(n), String(n));
   assert.equal(cleanImportTitle('01 - Artiste - Notre_valse.mp3'), 'Notre valse');
+});
+
+// Cas partagés avec le portage du notebook (kaggle/tests/test_clip_storyboard.py lit le même fichier) : si la règle
+// du Worker change, ce test échoue jusqu'à la mise à jour du fichier, puis le test Python jusqu'à celle du portage.
+const TITRES = JSON.parse(readFileSync(new URL('./titres_import.json', import.meta.url), 'utf8'));
+
+test('titre d’un import : cas partagés avec le notebook (Worker, site)', () => {
+  assert.ok(TITRES.cas.length >= 60);
+  for (const [name, want] of TITRES.cas) {
+    assert.equal(workerTitle(name), want, `Worker : ${JSON.stringify(name)}`);
+    assert.equal(cleanImportTitle(name), want, `site : ${JSON.stringify(name)}`);
+  }
+});
+
+test('titre d’un import : un emoji au 80e signe n’est jamais coupé en deux (l’envoi du titre échouait)', () => {
+  const lone = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  for (const name of [`${'a'.repeat(79)}🎉b.mp3`, `${'🎉'.repeat(90)}.mp3`, `Artiste - ${'é'.repeat(70)} 🎂🎂🎂🎂🎂.m4a`]) {
+    for (const t of [workerTitle(name), cleanImportTitle(name)]) {
+      assert.ok(!lone.test(t), JSON.stringify(t));
+      assert.ok(t.length <= 80 && t.length >= 79, String(t.length));
+      assert.doesNotThrow(() => encodeURIComponent(t));
+    }
+    assert.equal(cleanImportTitle(name), workerTitle(name));
+  }
+  assert.equal(workerTitle(`${'a'.repeat(79)}🎉b.mp3`), 'a'.repeat(79));
+  assert.equal(workerTitle(`${'🎉'.repeat(90)}.mp3`), '🎉'.repeat(40));
 });
 
 test('réserve de la semaine : un clip part seulement s’il reste 1,25 × sa durée + 2 h (comme le Worker)', () => {
@@ -169,6 +202,30 @@ test('images clés : 6 d’abord (chargement paresseux, texte alternatif), les a
   assert.equal(keysGridHtml({ request: {}, media: { keys: [] } }), '');
 });
 
+test('images clés : comptées d’après les images reçues, jamais une par plan (R10)', () => {
+  // Phase 1 finie à l'échéance : 3 aperçus pour un clip de 31 plans.
+  const keys = [0, 3, 7].map((n) => `https://api.test/api/media/abc123/key?exp=1&sig=x&i=${n}`);
+  const c = { request: { format: '16:9' }, media: { keys }, images: { count: 3 } };
+  const html = keysGridHtml(c);
+  assert.equal((html.match(/<img /g) || []).length, 3);
+  assert.match(html, /alt="Image 3 sur 3 de ton clip"/);
+  assert.doesNotMatch(html, /sur 31|more-keys/);
+  assert.equal(keyLabel(0, 3), 'Image 1 sur 3 de ton clip');
+  assert.deepEqual(keysOf({ media: { keys: ['a', null, '', 'b', 3] } }), ['a', 'b']);
+  assert.deepEqual(keysOf({ media: { keys: 'x' } }), []);
+  assert.deepEqual(keysOf(null), []);
+  // Pendant le dessin, « Image x sur y » suit l'avancement envoyé par le notebook (images à dessiner), sans dépasser y.
+  const st = clipStage(running({ phase: 1, step: 'images', done: 31, total: 31 }));
+  assert.equal(st.text, 'Image 31 sur 31');
+  // La page du clip et la visionneuse comptent les images reçues (keysOf, keyLabel), pas les plans.
+  const app = readFileSync(new URL('../../site/js/app.js', import.meta.url), 'utf8');
+  const viewer = app.slice(app.indexOf('function showKey('), app.indexOf('const closeViewer'));
+  assert.match(viewer, /img\.alt = keyLabel\(viewer\.i, n\)/);
+  assert.match(viewer, /const keys = keysOf\(c\);/);
+  assert.match(app, /function keysSection\(c, mode\) \{\n  const n = keysOf\(c\)\.length;/);
+  assert.doesNotMatch(app, /shots_unique|plans? \$\{/, 'aucun nombre de plans tiré des images');
+});
+
 // ---------- karaoké ----------
 
 test('karaoké : deux téléchargements s’il est incrusté, message doux s’il n’a pas pu être placé', () => {
@@ -183,6 +240,33 @@ test('karaoké : deux téléchargements s’il est incrusté, message doux s’i
   assert.equal(karaokeOf(clip(null)), '');
   assert.equal(karaokeOf({ video: null }), '');
   assert.equal(karaokeOf(undefined), '');
+});
+
+test('karaoké coupé : chaque raison du pipeline a son traitement, message doux sans jargon (R8)', () => {
+  // Raisons relues dans le code du pipeline (timeline.karaoke_decision et les coupures de clip.py).
+  const tl = readFileSync(new URL('../../kaggle/pipeline/timeline.py', import.meta.url), 'utf8');
+  const cp = readFileSync(new URL('../../kaggle/pipeline/clip.py', import.meta.url), 'utf8');
+  const dec = tl.slice(tl.indexOf('def karaoke_decision('), tl.indexOf('def set_karaoke_off('));
+  const reasons = new Set([...dec.matchAll(/reason = "([a-z_]+)"/g), ...dec.matchAll(/ else "([a-z_]+)"/g)].map((m) => m[1]));
+  for (const m of cp.matchAll(/set_karaoke_off\(\s*\w+,\s*"([a-z_]+)"\)/g)) reasons.add(m[1]);
+  for (const r of ['alignement_impossible', 'desactive', 'import_sans_paroles', 'pas_de_paroles', 'glyphes_manquants', 'libass_absent']) assert.ok(reasons.has(r), r);
+  assert.ok(reasons.size >= 11, [...reasons].join());
+  const silent = ['desactive', 'import_sans_paroles', 'pas_de_paroles']; // aucune parole connue : rien à dire
+  const clip = (reason) => ({ video: { karaoke: { enabled: false, reason } }, media: {} });
+  for (const r of [...reasons, 'raison_future', '']) {
+    assert.equal(karaokeOf(clip(r)), silent.includes(r) ? '' : 'missed', r);
+    assert.equal(karaokeNote(clip(r)), silent.includes(r) ? '' : KARAOKE_MISSED, r);
+  }
+  assert.equal(karaokeNote({ video: { karaoke: { enabled: true, reason: '' } }, media: { plainDownload: 'x' } }), '');
+  assert.equal(karaokeNote(undefined), '');
+  assert.equal(KARAOKE_MISSED, 'Les paroles n\'ont pas pu être placées au bon moment, ton clip est sans paroles à l\'écran.');
+  assert.ok(!JARGON.test(KARAOKE_MISSED));
+  assert.doesNotMatch(KARAOKE_MISSED, /sous-titre|karaok|alignement|whisper|libass|glyphe/i);
+  // La page du clip affiche ce message, jamais la raison technique.
+  const app = readFileSync(new URL('../../site/js/app.js', import.meta.url), 'utf8');
+  assert.match(app, /\$\{esc\(karaokeNote\(c\)\)\}/);
+  assert.doesNotMatch(app, /karaoke\.reason/);
+  assert.doesNotMatch(app, /sans sous-titres/);
 });
 
 // ---------- import : paroles ----------
@@ -239,4 +323,13 @@ test('Aide : aucune promesse de départ de clip tant que les clips sont fermés'
   assert.ok(closed > 0, 'cas « clips fermés » traité');
   const branch = help.slice(closed + 'state.clipsReady === false'.length, help.indexOf(': clips', closed));
   assert.doesNotMatch(branch, /clip/i, 'le texte des clips fermés ne parle pas de clip');
+});
+
+test('durées affichées : arrondies aux 10 minutes, jamais « h 60 »', () => {
+  assert.equal(minutes(17770), 'environ 5 h');
+  assert.equal(minutes(14400), 'environ 4 h');
+  assert.equal(minutes(4800), 'environ 1 h 20');
+  assert.equal(minutes(600), 'environ 10 minutes');
+  for (let s = 3000; s <= 40000; s += 7) assert.doesNotMatch(minutes(s), /h 60/, `${s} s`);
+  for (let D = 20; D <= 480; D += 1) assert.doesNotMatch(minutes(clipSeconds(DEFAULT_ESTIMATES, D)), /h 60/, `chanson de ${D} s`);
 });

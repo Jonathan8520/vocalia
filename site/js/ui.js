@@ -80,8 +80,9 @@ export function minutes(seconds) {
   if (s < 90) return 'environ 1 minute';
   const m = Math.round(s / 60);
   if (m < 60) return `environ ${m} minutes`;
-  const h = Math.floor(m / 60);
-  const rest = Math.round((m % 60) / 10) * 10;
+  const m10 = Math.round(m / 10) * 10; // arrondi aux 10 minutes avant de séparer : jamais « 4 h 60 »
+  const h = Math.floor(m10 / 60);
+  const rest = m10 % 60;
   return `environ ${h} h${rest ? ` ${String(rest).padStart(2, '0')}` : ''}`;
 }
 
@@ -265,25 +266,42 @@ export function morph(el, change) {
 }
 
 // Durée estimée d'un clip, toutes étapes comprises (même formule que clipSeconds du Worker, voir le test).
-// Tant que moins de deux clips ont été mesurés : temps fixe + temps par minute de chanson. Ensuite, modèle mesuré :
-// 1,15 × (temps fixe + plans × temps par plan + finition × minutes), le nombre de plans étant plafonné.
-// Toujours sous 7 h + finition × minutes, et sous 8 h 40.
-const CLIP_DEFAULTS = { 'clip:base': 1200, 'clip:minute': 4400, 'clip:par_plan': 290, 'clip:post': 190 };
+// Tant que moins de deux clips ont été mesurés : la plus prudente de « temps fixe + temps par minute de chanson »,
+// sous 7 h + finition × minutes, et de la somme des deux étapes prévues (images, puis animation de tous les plans et
+// finition), sans ce plafond. Ensuite, modèle mesuré : 1,15 × (temps fixe + plans × temps par plan + finition ×
+// minutes), le nombre de plans étant plafonné, sous 7 h + finition × minutes. Toujours sous 8 h 40.
+const CLIP_DEFAULTS = { 'clip:base': 1200, 'clip:minute': 4400, 'clip:par_plan': 425, 'clip:post': 190, 'clip:phase1': 2100 };
 const CLIP_PLAN_CAP_S = 7 * 3600;
 const CLIP_MAX_S = 9 * 3600 - 1200;
+const CLIP_RESTART_S = 1500; // redémarrage de la deuxième étape
 const positive = (v, d) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d);
+const clipMinutes = (D) => Math.max(0.5, D / 60);
+function clipShots(e, D) {
+  const base = positive(e['clip:base'], CLIP_DEFAULTS['clip:base']);
+  const post = positive(e['clip:post'], CLIP_DEFAULTS['clip:post']);
+  const perShot = positive(e['clip:par_plan'], CLIP_DEFAULTS['clip:par_plan']);
+  const ceiling = Math.max(1, Math.floor((CLIP_PLAN_CAP_S - base - post * clipMinutes(D)) / perShot));
+  return Math.min(Math.ceil((0.78 * D) / 4.5), ceiling);
+}
+// Première étape (images) : temps fixe + écoute et scènes par minute + images (comme clipPhase1Seconds du Worker).
+const phase1Model = (e, D) => 900 + 160 * clipMinutes(D) + 22.5 * clipShots(e, D);
+function phase1Seconds(e, D) {
+  return Math.round((positive(e['clip:phase1'], CLIP_DEFAULTS['clip:phase1']) * phase1Model(e, D)) / phase1Model(e, 180));
+}
 export function clipSeconds(est, durationS) {
   const e = est || {};
   const D = Number(durationS) > 0 ? Number(durationS) : 180;
-  const min = Math.max(0.5, D / 60);
+  const min = clipMinutes(D);
   const base = positive(e['clip:base'], CLIP_DEFAULTS['clip:base']);
   const post = positive(e['clip:post'], CLIP_DEFAULTS['clip:post']);
+  const perShot = positive(e['clip:par_plan'], CLIP_DEFAULTS['clip:par_plan']);
+  const shots = clipShots(e, D);
+  const cap = CLIP_PLAN_CAP_S + post * min;
   let t;
-  if ((Number(e['clip:mesures']) || 0) >= 2) {
-    const perShot = positive(e['clip:par_plan'], CLIP_DEFAULTS['clip:par_plan']);
-    const ceiling = Math.max(1, Math.floor((CLIP_PLAN_CAP_S - base - post * min) / perShot));
-    const shots = Math.min(Math.ceil((0.78 * D) / 4.5), ceiling);
-    t = 1.15 * (base + shots * perShot + post * min);
-  } else t = base + positive(e['clip:minute'], CLIP_DEFAULTS['clip:minute']) * min;
-  return Math.round(Math.min(t, CLIP_PLAN_CAP_S + post * min, CLIP_MAX_S));
+  if ((Number(e['clip:mesures']) || 0) >= 2) t = Math.min(1.15 * (base + shots * perShot + post * min), cap);
+  else {
+    const work = Math.round(CLIP_RESTART_S + shots * perShot + post * min);
+    t = Math.max(Math.min(base + positive(e['clip:minute'], CLIP_DEFAULTS['clip:minute']) * min, cap), phase1Seconds(e, D) + work);
+  }
+  return Math.round(Math.min(t, CLIP_MAX_S));
 }

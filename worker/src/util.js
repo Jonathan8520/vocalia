@@ -67,6 +67,13 @@ export function clampText(v, max) {
   return v.replace(/\u0000/g, '').trim().slice(0, max);
 }
 
+// Comme clampText, sans laisser une moitié d'emoji à la coupure : un caractère hors du plan de base (emoji, certains
+// idéogrammes) compte pour deux unités en JavaScript, et sa première moitié seule rend le texte invalide (le site ne
+// peut plus l'envoyer, le notebook ne peut plus l'écrire). Pour les titres d'import seulement.
+export function clampTextWhole(v, max) {
+  return clampText(v, max).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 export function oneOf(v, allowed, fallback) {
   return allowed.includes(v) ? v : fallback;
 }

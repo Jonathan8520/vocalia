@@ -1,6 +1,7 @@
 // Clips : contrat des paramètres, deux phases, sorties partielles et suites, délais comptés depuis le vrai
 // démarrage, garde-fou de quota, avancement et arrêt par progress_url, relais signés (CLIP_PIPELINE 1.2 à 1.6, 4.5, 4.7).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 
@@ -10,7 +11,10 @@ registerHooks({
     return next(spec, ctx);
   },
 });
-const { Engine, DEFAULT_ESTIMATES, clipSeconds, clipDeadline, clipPhase2Seconds, clipWorkSeconds, cleanImportTitle, quotaResetAt } = await import('../src/engine.js');
+const {
+  Engine, DEFAULT_ESTIMATES, DEADLINE_MARGIN_S, KAGGLE_TIMEOUT_MARGIN_S, MAX_DEADLINE_S, SHOT_RATE_DEFAULTS, clipMeta, clipSeconds, clipDeadline,
+  clipPhase1Seconds, clipPhase2Seconds, clipShots, clipWorkSeconds, cleanImportTitle, learnedShotRate, quotaResetAt,
+} = await import('../src/engine.js');
 const { checkMedia, checkPart, signMedia, signPart } = await import('../src/auth.js');
 const { default: worker } = await import('../src/worker.js');
 
@@ -213,6 +217,16 @@ test('titre d’un import tiré du nom de fichier : numéro de piste, artiste, t
   ]) assert.equal(cleanImportTitle(name), want, name);
 });
 
+test('import : titre tapé ou nom de fichier coupés sans moitié d’emoji (titre envoyé tel quel au notebook)', async () => {
+  const { engine } = setup();
+  const typed = await engine.importSong({ id: 'imp0000050', title: `${'a'.repeat(79)}🎂 fin`, fileName: 'x.mp3', mime: 'audio/mpeg', sizeBytes: 1000, durationS: 75 });
+  assert.equal(typed.title, 'a'.repeat(79));
+  const named = await engine.importSong({ id: 'imp0000051', title: '', fileName: `${'b'.repeat(200)} - ${'c'.repeat(51)}🎂.mp3`, mime: 'audio/mpeg', sizeBytes: 1000, durationS: 75 });
+  assert.equal(named.title, 'c'.repeat(51), 'nom coupé à 255 unités au milieu de l’emoji : la moitié restante est retirée');
+  const plain = await engine.importSong({ id: 'imp0000052', title: 'Pour toi 🎂', fileName: 'x.mp3', mime: 'audio/mpeg', sizeBytes: 1000, durationS: 75 });
+  assert.equal(plain.title, 'Pour toi 🎂');
+});
+
 // ---------- fin de session : partial avant ok ----------
 
 test('ok: true + partial: true ne donne jamais un clip prêt : suite lancée, même graine', async () => {
@@ -368,6 +382,17 @@ test('phase 1 sans liste d’images : fichiers cle_NNN de la sortie', async () =
   kaggle.outputsBy[`${clip.kernel}/1`] = ['result.json', 'clip/cles/cle_001.png', 'clip/etat.json', 'clip/cles/cle_000.png', 'planche_cles.png'];
   await finishRun(ctx, clip.kernel, { ok: true, phase: 1, outputs: {}, meta: {} });
   assert.deepEqual((await engine.get(clip.id)).images.files, ['clip/cles/cle_000.png', 'clip/cles/cle_001.png']);
+  // Aperçus JPEG (clip.py, R10) préférés aux PNG ; une image par plan dessiné, dans l'ordre des plans, trous compris.
+  const ctx2 = setup();
+  const song2 = await readySong(ctx2.engine);
+  const clip2 = await ctx2.engine.createClip(song2.id, {});
+  await ctx2.engine.tick();
+  ctx2.kaggle.outputsBy[`${clip2.kernel}/1`] = ['clip/cles/cle_010.png', 'clip/cles/apercu_010.jpg', 'clip/cles/cle_002.png', 'clip/cles/apercu_000.jpg',
+    'clip/cles/cle_000.png', 'clip/cles/apercu_..1.jpg', 'planche_cles.png'];
+  await finishRun(ctx2, clip2.kernel, { ok: true, phase: 1, outputs: {}, meta: {} });
+  const img = (await ctx2.engine.get(clip2.id)).images;
+  assert.deepEqual(img.files, ['clip/cles/apercu_000.jpg', 'clip/cles/cle_002.png', 'clip/cles/apercu_010.jpg']);
+  assert.equal(img.count, 3);
 });
 
 test('CLIP_PHASES = 1 : un seul notebook avec WEIGHTS_CLIP et l’échéance du clip entier', async () => {
@@ -381,7 +406,7 @@ test('CLIP_PHASES = 1 : un seul notebook avec WEIGHTS_CLIP et l’échéance du 
   assert.equal(p.phase, undefined);
   assert.deepEqual(push.kernelSources, ['poids-tout', song.kernel]);
   assert.equal(p.deadline_s, clipDeadline(clipSeconds(DEFAULT_ESTIMATES, 180)));
-  assert.equal(p.deadline_s, 23400);
+  assert.equal(p.deadline_s, 28455); // E = 17 770 s (phase 1 + tous les plans au rythme M3 + montage)
   await finishRun(ctx, clip.kernel, FINAL());
   assert.equal((await engine.get(clip.id)).status, 'ready');
   assert.equal(kaggle.pushes.length, 1);
@@ -593,14 +618,14 @@ test('garde-fou de quota : le clip attend la remise à zéro, les chansons parte
   const { engine, kaggle, clock } = ctx;
   kaggle.quotaValue = { usedHours: 25, totalHours: 30, refreshAt: '2026-12-12T00:00:00Z' };
   const song = await readySong(engine);
-  const clip = await engine.createClip(song.id, {}); // 3 min : E = 4 h, il faudrait 1,25 × 4 + 2 = 7 h
+  const clip = await engine.createClip(song.id, {}); // 3 min : E ≈ 4,9 h, il faudrait 1,25 × 4,9 + 2 ≈ 8,2 h
   const other = await engine.createSong({ description: 'une chanson' });
   await engine.tick();
   assert.deepEqual(kaggle.pushes.map((p) => p.slug), [other.kernel]);
   let job = await jobRec(engine, clip.id);
   assert.equal(job.status, 'pending');
   assert.equal(job.quotaWait.resetAt, Date.parse('2026-12-12T00:00:00Z'));
-  assert.equal(job.quotaWait.needS, 1.25 * 14400 + 7200);
+  assert.equal(job.quotaWait.needS, Math.round(1.25 * clipSeconds(DEFAULT_ESTIMATES, 180) + 7200));
   let st = await engine.state();
   let q = st.queue.find((x) => x.target === clip.id);
   assert.equal(q.quotaWait, true);
@@ -630,8 +655,8 @@ test('garde-fou de quota : le clip attend la remise à zéro, les chansons parte
 test('garde-fou de quota : la limite exacte (reste − 1,25 × E ≥ 2 h) et la phase 2 d’un clip accepté', async () => {
   const ctx = setup();
   const { engine, kaggle } = ctx;
-  const song = await readySong(engine, { audio: { version: 2, file: 'chanson.mp3', durationS: 60 } }); // E = 1200 + 4400 = 5600 s
-  const need = 1.25 * 5600 + 7200;
+  const song = await readySong(engine, { audio: { version: 2, file: 'chanson.mp3', durationS: 60 } });
+  const need = 1.25 * clipSeconds(DEFAULT_ESTIMATES, 60) + 7200; // E = 7 673 s (phase 1 + 11 plans + montage)
   kaggle.quotaValue = { usedHours: 30 - (need - 60) / 3600, totalHours: 30, refreshAt: '2026-12-12T00:00:00Z' };
   const clip = await engine.createClip(song.id, {});
   await engine.tick();
@@ -671,7 +696,7 @@ test('garde-fou de quota : attente annoncée dès la demande (dernier quota lu),
   assert.equal(a.kaggle.pushes.length, 0);
   const confirmed = (await jobRec(a.engine, a.clip.id)).quotaWait;
   assert.equal(confirmed.provisional, undefined);
-  assert.equal(confirmed.needS, 1.25 * 14400 + 7200);
+  assert.equal(confirmed.needS, Math.round(1.25 * clipSeconds(DEFAULT_ESTIMATES, 180) + 7200));
   // Quota remis à zéro entre-temps : le passage suivant relit le quota, lève l'attente et lance le clip.
   const b = await start(low);
   b.kaggle.quotaValue = { usedHours: 0, totalHours: 30, refreshAt: '2026-12-19T00:00:00Z' };
@@ -837,8 +862,10 @@ test('état : un clip ne compte que les clips devant lui, plafonné ; les chanso
   const q2 = st.queue.find((x) => x.target === s2.id);
   assert.ok(q1.status === 'running' && q1.remainingSeconds < 3600, 'la chanson tourne à côté du clip');
   assert.ok(q2.remainingSeconds < 2 * 3600, 'aucun clip compté devant une chanson');
-  // Estimation plafonnée : import de 8 min, jamais au-delà de 7 h + post × minutes ni de l'échéance interne.
-  assert.equal(clipSeconds(DEFAULT_ESTIMATES, 480), 7 * 3600 + 190 * 8);
+  // Import de 8 min : plans plafonnés ; l'estimation est la somme des deux phases prévues (au-delà de 7 h + post ×
+  // minutes, plafond de la seule formule de départ), jamais au-delà de l'échéance interne.
+  assert.equal(clipSeconds(DEFAULT_ESTIMATES, 480), clipPhase1Seconds(DEFAULT_ESTIMATES, 480) + clipPhase2Seconds(DEFAULT_ESTIMATES, 480));
+  assert.ok(clipSeconds(DEFAULT_ESTIMATES, 480) > 7 * 3600 + 190 * 8);
   assert.equal(clipDeadline(clipSeconds(DEFAULT_ESTIMATES, 480)), 9 * 3600);
   assert.ok(clipSeconds({ ...DEFAULT_ESTIMATES, 'clip:post': 2000 }, 480) <= 9 * 3600 - 1200);
 });
@@ -1087,32 +1114,126 @@ test('result.json pas encore listé à la fin de la session : relu, puis clip pr
   assert.equal((await engine.get(clip.id)).status, 'ready');
 });
 
-test('échec définitif après des plans sauvegardés (done non vide, partial: false) : « Réessayer » lance une suite', async () => {
+test('ClipError après des plans sauvegardés (done non vide, partial: false) : suite automatique, puis « Réessayer » reprend aussi', async () => {
+  // clip.py note la sorte d'échec dans clip/etat.json (clip_error « fallback » ou « final ») ; une suite (params.resume)
+  // refait les plans ratés avec d'autres graines, ou remonte prudemment le clip. Jamais un nouveau départ complet.
   const ctx = setup();
   const { engine, kaggle } = ctx;
   const { clip, phase2 } = await toPhase2(ctx);
   const seed = lastJob(kaggle).seed;
-  await finishRun(ctx, phase2, { ok: false, partial: false, type: 'clip', error: 'ClipError: trop de plans ratés', done: [0, 1, 2], todo: [3, 4], outputs: {} });
+  const p2Deadline = lastJob(kaggle).deadline_s;
+  const p2Job = (await engine.get(clip.id)).jobId;
+  await finishRun(ctx, phase2, { ok: false, partial: false, type: 'clip', error: 'ClipError: trop de plans ratés (8 sur 31)', done: [0, 1, 2], todo: [3, 4], outputs: {} });
   let c = await engine.get(clip.id);
-  assert.equal(c.status, 'error');
-  assert.match(c.error, /déjà fait sera gardé/);
-  assert.deepEqual(c.resume, { kernel: phase2, version: 1, phase: 2, mounted: true, jobId: c.jobId });
-  assert.equal(kaggle.pushes.length, 2, 'pas de nouvelle tentative automatique (erreur de contenu)');
-  await engine.retry(clip.id);
-  await engine.tick();
+  assert.equal(c.status, 'pending', 'suite automatique : rien à faire pour elle');
+  assert.equal(c.autoRetries, 1);
+  assert.deepEqual(c.resume, { kernel: phase2, version: 1, phase: 2, mounted: true, jobId: p2Job });
   const r1 = kaggle.pushes.at(-1);
   assert.equal(r1.slug, `${clip.kernel}-r1`);
-  const p = jobOf(r1);
+  let p = jobOf(r1);
   assert.deepEqual({ kernel: p.resume.kernel, version: p.resume.version }, { kernel: phase2, version: 1 });
+  assert.equal(p.phase, 2);
   assert.equal(p.seed, seed, 'graines gardées : clip.py avance celles des plans ratés (essais gardés dans etat.json)');
   assert.ok(r1.kernelSources.includes(phase2), 'sortie COMPLETE montée');
-  const work = clipWorkSeconds(await engine.estimates(), 180, 2);
-  assert.equal(p.deadline_s, Math.min(jobOf(kaggle.pushes[1]).deadline_s, clipDeadline(work)));
-  const job = await jobRec(engine, clip.id);
+  // Sortie sans result.clip_error : la suite refait les 2 plans à faire ET les 8 plans en repli (adopt_previous de
+  // clip.py), majorant ; pas seulement les 2 de todo.
+  let work = clipWorkSeconds(await engine.estimates(), 180, 2 + 8);
+  assert.equal(p.deadline_s, Math.min(p2Deadline, clipDeadline(work)));
+  let job = await jobRec(engine, clip.id);
+  assert.equal(job.guard, false, 'suite automatique : 1,25 × son travail, sans la réserve');
+  assert.equal(job.needS, work);
+  // La suite échoue encore (contrôles finaux, tous les plans faits) : plus de tentative automatique, la reprise
+  // reste promise ; « Réessayer » lance une suite depuis cette dernière session, avec le garde-fou complet.
+  await finishRun(ctx, r1.slug, { ok: false, partial: false, type: 'clip', error: 'ClipError: contrôles finaux : coupe absente', done: [0, 1, 2, 3, 4], todo: [], outputs: {} });
+  c = await engine.get(clip.id);
+  assert.equal(c.status, 'error');
+  assert.match(c.error, /déjà fait sera gardé/);
+  assert.equal(c.resume.kernel, r1.slug);
+  assert.equal(kaggle.pushes.length, 3);
+  await engine.retry(clip.id);
+  await engine.tick();
+  const r2 = kaggle.pushes.at(-1);
+  assert.equal(r2.slug, `${clip.kernel}-r2`);
+  p = jobOf(r2);
+  assert.deepEqual({ kernel: p.resume.kernel, version: p.resume.version }, { kernel: r1.slug, version: 1 });
+  assert.equal(p.seed, seed);
+  work = clipWorkSeconds(await engine.estimates(), 180, 0); // montage prudent seulement
+  assert.equal(p.deadline_s, Math.min(jobOf(r1).deadline_s, clipDeadline(work)));
+  job = await jobRec(engine, clip.id);
   assert.equal(job.guard, true);
   assert.equal(job.needS, work);
-  c = await engine.get(clip.id);
-  assert.equal(c.suites, 1);
+  assert.equal((await engine.get(clip.id)).suites, 2);
+
+  // Format à venir : result.clip_error {kind} reconnu aussi.
+  const other = setup();
+  const o = await toPhase2(other);
+  await finishRun(other, o.phase2, { ok: false, partial: false, clip_error: { kind: 'final' }, error: 'RuntimeError: x', done: [0], todo: [], outputs: {} });
+  assert.equal(other.kaggle.pushes.at(-1).slug, `${o.clip.kernel}-r1`);
+  // ClipError sans plan sauvegardé : rien à reprendre, pas de nouvelle tentative automatique (erreur de contenu).
+  const none = setup();
+  const n = await toPhase2(none);
+  await finishRun(none, n.phase2, { ok: false, partial: false, error: 'ClipError: trop de plans ratés (31 sur 31)', done: [], todo: [0, 1], outputs: {} });
+  const cn = await none.engine.get(n.clip.id);
+  assert.equal(cn.status, 'error');
+  assert.equal(cn.resume, null);
+  assert.equal(none.kaggle.pushes.length, 2);
+  // Erreur de code après des plans sauvegardés (pas une ClipError) : « Réessayer » reprendra, mais pas d'essai seul.
+  const code = setup();
+  const k = await toPhase2(code);
+  await finishRun(code, k.phase2, { ok: false, partial: false, error: 'ValueError: x', done: [0, 1], todo: [2], outputs: {} });
+  assert.equal((await code.engine.get(k.clip.id)).status, 'error');
+  assert.equal(code.kaggle.pushes.length, 2);
+});
+
+test('suite après « trop de plans ratés » : dimensionnée sur les plans qu’elle refera, jamais plafonnée par une suite plus courte', async () => {
+  // Fin d'animation, 3 min : 25 plans faits, 5 repris d'un voisin et 2 ratés (7 en repli sur 32). Sans clip_error, clip.py
+  // ne mettait dans todo que les 2 ratés, alors que la suite refait les 7 (reprises annulées) : échéance trop courte.
+  const cases = [
+    // [résultat, plans que la suite doit pouvoir animer]
+    [{ error: 'ClipError: trop de plans ratés (7 sur 32)', done: 25, todo: [30, 31] }, 2 + 7],
+    [{ error: 'ClipError: trop de plans ratés (7 sur 32)', done: 25, todo: [], meta: { shots_fallback: 7 } }, 7],
+    [{ error: 'ClipError: trop de plans ratés (7 sur 32)', done: 25, todo: [26, 27, 28, 29, 30, 31], meta: { shots_fallback: 6 } }, 6 + 7],
+    // clip.py écrit clip_error et met lui-même les plans en repli dans todo : rien à ajouter.
+    [{ error: 'ClipError: trop de plans ratés (7 sur 32)', clip_error: { kind: 'fallback' }, done: 25, todo: [3, 9, 14, 20, 22, 30, 31], meta: { shots_fallback: 7 } }, 7],
+    // Contrôles finaux : seul le montage est refait.
+    [{ error: 'ClipError: contrôles finaux : coupe absente', done: 32, todo: [], meta: { shots_fallback: 3 } }, 0],
+  ];
+  for (const [res, shots] of cases) {
+    const ctx = setup();
+    const { clip, phase2 } = await toPhase2(ctx);
+    const p2Deadline = lastJob(ctx.kaggle).deadline_s;
+    const done = Array.from({ length: res.done }, (_, i) => i);
+    await finishRun(ctx, phase2, { ok: false, partial: false, type: 'clip', outputs: {}, ...res, done }, 'COMPLETE', 6 * 3600);
+    assert.equal(ctx.kaggle.pushes.at(-1).slug, `${clip.kernel}-r1`, res.error);
+    const work = clipWorkSeconds(await ctx.engine.estimates(), 180, shots);
+    const job = await jobRec(ctx.engine, clip.id);
+    assert.equal(job.needS, work, JSON.stringify(res));
+    assert.equal(lastJob(ctx.kaggle).deadline_s, Math.min(p2Deadline, clipDeadline(work)), JSON.stringify(res));
+  }
+  // Chaîne : une suite courte (2 plans), puis « trop de plans ratés » avec 9 plans à refaire : la suite suivante a
+  // l'échéance de ses 9 plans, pas celle, plus courte, de la suite qu'elle reprend.
+  const ctx = setup();
+  const { engine, kaggle } = ctx;
+  const { clip, phase2 } = await toPhase2(ctx);
+  const p2Deadline = lastJob(kaggle).deadline_s;
+  await finishRun(ctx, phase2, { ok: false, partial: true, done: Array.from({ length: 30 }, (_, i) => i), todo: [30, 31] }, 'COMPLETE', 6 * 3600);
+  const r1 = kaggle.pushes.at(-1);
+  assert.equal(r1.slug, `${clip.kernel}-r1`);
+  const est = await engine.estimates();
+  assert.equal(jobOf(r1).deadline_s, clipDeadline(clipWorkSeconds(est, 180, 2)));
+  ctx.clock.advance(60);
+  await engine.tick();
+  await finishRun(ctx, r1.slug, {
+    ok: false, partial: false, type: 'clip', outputs: {}, error: 'ClipError: trop de plans ratés (7 sur 32)', clip_error: { kind: 'fallback' },
+    done: Array.from({ length: 30 }, (_, i) => i), todo: [3, 9, 14, 20, 22, 25, 28, 30, 31],
+  }, 'COMPLETE', 3000);
+  const r2 = kaggle.pushes.at(-1);
+  assert.equal(r2.slug, `${clip.kernel}-r2`);
+  const work = clipWorkSeconds(est, 180, 9);
+  assert.equal((await jobRec(engine, clip.id)).needS, work);
+  assert.equal(jobOf(r2).deadline_s, Math.min(p2Deadline, clipDeadline(work)));
+  assert.ok(jobOf(r2).deadline_s > jobOf(r1).deadline_s, 'plus longue que la suite reprise');
+  assert.ok(jobOf(r2).deadline_s <= p2Deadline, 'jamais plus qu’une phase 2 complète');
 });
 
 test('phase 2 d’une chanson très courte : échéance avec un plancher réaliste', async () => {
@@ -1125,15 +1246,23 @@ test('phase 2 d’une chanson très courte : échéance avec un plancher réalis
   const est = await engine.estimates();
   const p = lastJob(kaggle);
   assert.equal(p.phase, 2);
-  // Avant : E − phase 1 = 3400 − 2100 = 1300 s, échéance 3750 s (arrêt interne vers 2550 s, trop court).
-  assert.equal(clipSeconds(est, 30) - 2100, 1300);
+  // Jamais moins que le travail réel de la phase 2 : redémarrage, tous les plans au rythme M3, montage.
   const floor = clipWorkSeconds(est, 30, Math.ceil((0.78 * 30) / 4.5));
-  assert.equal(floor, 1500 + 6 * 290 + 95);
+  assert.equal(floor, 1500 + 6 * 425 + 95);
   assert.equal(clipPhase2Seconds(est, 30), floor);
   assert.equal(p.deadline_s, clipDeadline(floor));
   assert.ok(p.deadline_s > 3750);
-  // 3 min : le reste après la phase 1 domine (inchangé).
-  assert.equal(clipPhase2Seconds(DEFAULT_ESTIMATES, 180), 14400 - 2100);
+  // L'estimation affichée couvre les deux phases (avant : 3 400 s annoncées pour 30 s, la phase 2 en prévoyait plus),
+  // aussi pour les imports longs (jusqu'à 8 min) : le plafond de 7 h + post × minutes ne s'applique pas à leur somme.
+  for (const e of [DEFAULT_ESTIMATES, est, { ...DEFAULT_ESTIMATES, 'clip:par_plan': SHOT_RATE_DEFAULTS.experts }, { ...DEFAULT_ESTIMATES, 'clip:phase1': 3600 }]) {
+    for (const D of [30, 60, 75, 180, 240, 270, 285, 300, 360, 420, 480]) {
+      // Seule limite : l'échéance interne de 8 h 40 (phase 1 apprise très longue).
+      const sum = Math.min(clipPhase1Seconds(e, D) + clipPhase2Seconds(e, D), MAX_DEADLINE_S - DEADLINE_MARGIN_S);
+      assert.ok(clipSeconds(e, D) >= sum - 1, `${D} s : ${clipSeconds(e, D)} < ${sum}`);
+      assert.ok(clipSeconds(e, D) <= MAX_DEADLINE_S - DEADLINE_MARGIN_S);
+    }
+  }
+  assert.equal(clipPhase2Seconds(DEFAULT_ESTIMATES, 180), clipWorkSeconds(DEFAULT_ESTIMATES, 180, 32));
 });
 
 test('langue d’un import : transmise seulement si elle l’a choisie avec ses propres paroles', async () => {
@@ -1433,4 +1562,390 @@ test('signatures : une seule importation de la clé HMAC par secret', async () =
   } finally {
     subtle.importKey = real;
   }
+});
+
+// ---------- suites du chantier du notebook (2026-12-06) ----------
+
+// Constantes de clip.py relues dans le code (il fait foi) : le Worker doit rester d'accord avec elles.
+const CLIP_PY = readFileSync(new URL('../../kaggle/pipeline/clip.py', import.meta.url), 'utf8');
+const pyNum = (name) => {
+  const m = CLIP_PY.match(new RegExp(`^${name}\\s*=\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(?:#|$)`, 'm'));
+  assert.ok(m, `${name} introuvable dans clip.py`);
+  return Number(m[1]);
+};
+const pyRate = (sched) => {
+  const m = CLIP_PY.match(new RegExp(`"${sched}":\\s*([0-9]+(?:\\.[0-9]+)?)`));
+  assert.ok(m, `SHOT_RATE_S["${sched}"] introuvable`);
+  return Number(m[1]);
+};
+
+test('rythme par plan : défaut aligné sur clip.py et la mesure M3, selon l’ordonnancement (R5, R29)', async () => {
+  // clip.py : 410 s en « independent » (823 s pour deux plans en parallèle), 290 s en « experts » (estimé).
+  assert.equal(pyRate('experts'), SHOT_RATE_DEFAULTS.experts);
+  const nb = pyRate('independent');
+  assert.ok(SHOT_RATE_DEFAULTS.independent >= nb && SHOT_RATE_DEFAULTS.independent <= nb * 1.05, 'au plus 5 % plus prudent que clip.py');
+  assert.equal(SHOT_RATE_DEFAULTS.independent, Math.round(850 / 2), 'M3 : ~850 s par plan et par T4, deux T4 en parallèle');
+  assert.equal(DEFAULT_ESTIMATES['clip:par_plan'], SHOT_RATE_DEFAULTS.independent);
+  assert.equal((await setup().engine.estimates())['clip:par_plan'], 425);
+  assert.equal((await setup({ CLIP_SCHEDULE: 'experts' }).engine.estimates())['clip:par_plan'], 290);
+  assert.equal((await setup({ CLIP_SCHEDULE: 'turbo' }).engine.estimates())['clip:par_plan'], 425);
+  const learned = setup({ CLIP_SCHEDULE: 'experts' });
+  await learned.engine.store.put('meta:estimates', { 'clip:mesures': 1, 'clip:par_plan:experts': 333, 'clip:mesures:experts': 1 });
+  assert.equal((await learned.engine.estimates())['clip:par_plan'], 333, 'le rythme appris l’emporte');
+  // Phase 2 et suites suivent ce rythme : 3 min, 32 plans.
+  assert.equal(clipWorkSeconds(DEFAULT_ESTIMATES, 180, 32), 1500 + 32 * 425 + 570);
+});
+
+test('params.shot_rate_s : absent avant toute mesure, puis rythme appris envoyé à chaque session (borné 10 à 3 600 s)', async () => {
+  // Bornes de normalize_params (clip.py) : un rythme hors bornes y serait ignoré.
+  assert.match(CLIP_PY, /10 <= r <= 3600/);
+  assert.equal(learnedShotRate({}), null);
+  assert.equal(learnedShotRate(DEFAULT_ESTIMATES), null, 'défaut : le notebook garde le rythme de son ordonnancement');
+  assert.equal(learnedShotRate({ 'clip:mesures_plan': 1, 'clip:par_plan': 300.4 }), 300);
+  assert.equal(learnedShotRate({ 'clip:mesures_plan': 1, 'clip:par_plan': 4 }), 10);
+  assert.equal(learnedShotRate({ 'clip:mesures_plan': 2, 'clip:par_plan': 9000 }), 3600);
+  assert.equal(learnedShotRate({ 'clip:mesures_plan': 1, 'clip:par_plan': 'x' }), null);
+  assert.equal(learnedShotRate({ 'clip:mesures_plan': 1, 'clip:par_plan': NaN }), null);
+  assert.equal(learnedShotRate({ 'clip:mesures': 3, 'clip:par_plan': 300 }), null, 'clips mesurés avec un autre ordonnancement');
+
+  const ctx = setup();
+  const { engine, kaggle } = ctx;
+  const song = await readySong(engine);
+  const first = await engine.createClip(song.id, {});
+  await engine.tick();
+  assert.equal(lastJob(kaggle).shot_rate_s, undefined);
+  assert.ok(!('shot_rate_s' in lastJob(kaggle)));
+  await finishRun(ctx, first.kernel, PHASE1(), 'COMPLETE', 1800);
+  assert.equal(lastJob(kaggle).shot_rate_s, undefined, 'phase 2 : toujours rien d’appris');
+  await finishRun(ctx, `${first.kernel}-a`, FINAL({ meta: { duration_s: 180, timings_model: { fixe_s: 1500, par_plan_s: 380.4, plans_uniques: 30, post_s: 600 } } }), 'COMPLETE', 4 * 3600);
+  assert.equal((await engine.get(first.id)).status, 'ready');
+  assert.equal((await engine.estimates())['clip:par_plan'], 380);
+  // Clip suivant : phase 1, phase 2 et suite reçoivent le rythme appris.
+  const second = await engine.createClip(song.id, {});
+  await engine.tick();
+  assert.equal(lastJob(kaggle).shot_rate_s, 380);
+  await finishRun(ctx, second.kernel, PHASE1(), 'COMPLETE', 1800);
+  assert.equal(kaggle.pushes.at(-1).slug, `${second.kernel}-a`);
+  assert.equal(lastJob(kaggle).shot_rate_s, 380);
+  await finishRun(ctx, `${second.kernel}-a`, { ok: false, partial: true, done: [0], todo: [1, 2] });
+  assert.equal(kaggle.pushes.at(-1).slug, `${second.kernel}-r1`);
+  assert.equal(lastJob(kaggle).shot_rate_s, 380);
+});
+
+test('rythme appris par ordonnancement : un changement de CLIP_SCHEDULE ne reprend jamais le rythme de l’autre', async () => {
+  const ctx = setup({ CLIP_SCHEDULE: 'experts' });
+  const { engine, kaggle } = ctx;
+  const song = await readySong(engine);
+  const tm = (rate) => ({ fixe_s: 3500, par_plan_s: rate, plans_uniques: 32, post_s: 570 });
+  const measure = async (meta) => {
+    const clip = await engine.createClip(song.id, {});
+    await engine.tick();
+    await finishRun(ctx, clip.kernel, PHASE1(), 'COMPLETE', 1800);
+    await finishRun(ctx, `${clip.kernel}-a`, FINAL({ meta: { duration_s: 180, ...meta } }), 'COMPLETE', 3 * 3600);
+    assert.equal((await engine.get(clip.id)).status, 'ready');
+  };
+  const sent = async () => { // params.shot_rate_s d'un nouveau clip (demande en attente, puis supprimée)
+    const clip = await engine.createClip(song.id, {});
+    const p = (await jobRec(engine, clip.id)).params;
+    await engine.remove(clip.id);
+    return p.shot_rate_s;
+  };
+  // Deux clips mesurés en « experts » (meta.schedule de clip.py).
+  await measure({ schedule: 'experts', timings_model: tm(290) });
+  await measure({ schedule: 'experts', timings_model: tm(290) });
+  let est = await engine.estimates();
+  assert.equal(est['clip:mesures'], 2);
+  assert.equal(est['clip:par_plan'], 290);
+  assert.equal(await sent(), 290);
+  // Retour à « independent » : son défaut (mesure M3), rien envoyé ; le modèle mesuré garde base et montage appris.
+  delete engine.env.CLIP_SCHEDULE;
+  est = await engine.estimates();
+  assert.equal(est['clip:par_plan'], SHOT_RATE_DEFAULTS.independent);
+  assert.equal(learnedShotRate(est), null);
+  assert.equal(await sent(), undefined);
+  assert.equal(clipSeconds(est, 180), clipSeconds({ ...est, 'clip:par_plan': 425 }, 180));
+  // Mesuré en « independent » : appris pour lui seul ; « experts » garde le sien.
+  await measure({ schedule: 'independent', timings_model: tm(430) });
+  assert.equal((await engine.estimates())['clip:par_plan'], 430);
+  assert.equal(await sent(), 430);
+  engine.env.CLIP_SCHEDULE = 'experts';
+  assert.equal((await engine.estimates())['clip:par_plan'], 290);
+  // Bascule d'« experts » à « independent » pendant le clip : mesure mêlée, aucun rythme appris.
+  await measure({ schedule: 'experts->independent', timings_model: tm(360) });
+  est = await engine.estimates();
+  assert.equal(est['clip:par_plan'], 290);
+  assert.equal(est['clip:mesures'], 4);
+  delete engine.env.CLIP_SCHEDULE;
+  assert.equal((await engine.estimates())['clip:par_plan'], 430);
+  // Sans meta.schedule (sortie plus ancienne) : l'ordonnancement envoyé, sinon « independent ».
+  await measure({ timings_model: tm(440) });
+  assert.equal((await engine.estimates())['clip:par_plan'], Math.round(430 * 0.6 + 440 * 0.4));
+  // Ancien rythme rangé sans ordonnancement : ignoré.
+  const old = setup({ CLIP_SCHEDULE: 'experts' });
+  await old.engine.store.put('meta:estimates', { 'clip:mesures': 2, 'clip:par_plan': 500 });
+  assert.equal((await old.engine.estimates())['clip:par_plan'], SHOT_RATE_DEFAULTS.experts);
+});
+
+test('échéance de la phase 1 selon la durée et le nombre de plans ; apprise ramenée à 3 min (R6, R28)', async () => {
+  const e = DEFAULT_ESTIMATES;
+  assert.equal(clipPhase1Seconds(e, 180), 2100, '3 min, 32 plans : la valeur de référence');
+  let prev = 0;
+  for (const D of [30, 60, 120, 180, 240, 300, 480]) {
+    const p1 = clipPhase1Seconds(e, D);
+    assert.ok(p1 > prev, `croît avec la durée (${D} s)`);
+    prev = p1;
+    // Le notebook ne dessine les images clés que si son échéance le permet (KEY_EST_S par image sur deux T4, après
+    // PHASE1_FIXED_S de démarrage) : l'arrêt interne (deadline_s − MARGIN_S) leur laisse au moins ce temps.
+    const stop = clipDeadline(Math.min(clipSeconds(e, D), p1)) - pyNum('MARGIN_S');
+    const keys = pyNum('PHASE1_FIXED_S') + (pyNum('KEY_EST_S') * clipShots(e, D)) / 2;
+    assert.ok(stop >= keys + 600, `${D} s : arrêt interne ${stop} s pour ${keys} s d’images clés`);
+    assert.ok(p1 >= keys, `${D} s : la phase 1 prévue couvre ses images clés`);
+  }
+  assert.equal(clipShots(e, 480), 52, '8 min : plafond de plans');
+  assert.equal(clipPhase1Seconds(e, 480), Math.round(900 + 160 * 8 + 22.5 * 52));
+  assert.equal(clipPhase1Seconds({ ...e, 'clip:phase1': 4200 }, 480), 2 * clipPhase1Seconds(e, 480));
+  // Paramètres poussés : un import de 8 min a une échéance de phase 1 plus longue qu'une chanson de 3 min.
+  const ctx = setup();
+  const imp = await ctx.engine.importSong({ id: 'imp0000060', fileName: 'long.mp3', mime: 'audio/mpeg', sizeBytes: 1000, durationS: 480 });
+  const long = await ctx.engine.createClip(imp.id, {});
+  await ctx.engine.tick();
+  const p = lastJob(ctx.kaggle);
+  assert.equal(p.phase, 1);
+  assert.equal(p.deadline_s, clipDeadline(clipPhase1Seconds(e, 480)));
+  assert.ok(p.deadline_s > 4950 + 1500);
+  // Apprentissage : une phase 1 de 3 000 s pour 8 min vaut 1 881 s ramenée à 3 min (3 000 × 2 100 / 3 350).
+  ctx.clock.advance(60);
+  await ctx.engine.tick(); // RUNNING
+  await finishRun(ctx, long.kernel, PHASE1(Array.from({ length: 52 }, (_, i) => `clip/cles/apercu_${String(i).padStart(3, '0')}.jpg`)), 'COMPLETE', 3000);
+  assert.equal((await ctx.engine.estimates())['clip:phase1'], Math.round((3000 * 2100) / 3350));
+});
+
+test('phase 1 avec une partie des images clés : phase 2 lancée, seules les images faites exposées (R6, R10)', async () => {
+  const ctx = setup();
+  const { engine, kaggle, clock } = ctx;
+  const song = await readySong(engine);
+  const clip = await engine.createClip(song.id, {});
+  await engine.tick();
+  clock.advance(60);
+  await engine.tick();
+  const keys = ['clip/cles/apercu_000.jpg', 'clip/cles/apercu_003.jpg'];
+  await finishRun(ctx, clip.kernel, { ...PHASE1(keys), meta: { phase: 1, shots_unique: 31, language: 'fr' } }, 'COMPLETE', 1800);
+  const c = await engine.get(clip.id);
+  assert.deepEqual(c.images, { kernel: clip.kernel, version: 1, files: keys, count: 2, shots: 31 });
+  assert.equal(kaggle.pushes.at(-1).slug, `${clip.kernel}-a`, 'la phase 2 part de la plaque du lieu ou d’un plan voisin');
+  // 29 images manquantes : le temps qu'elles auraient pris compte dans la durée apprise.
+  assert.equal((await engine.estimates())['clip:phase1'], Math.round(1800 + 22.5 * 29));
+  // Le site reçoit deux images, pas 31 ; l'image 2 est l'aperçu du plan 3, en JPEG.
+  const env = workerEnv(engine);
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('ListKernelSessionOutput')) {
+      const body = JSON.parse(init.body);
+      return new Response(JSON.stringify({ files: keys.map((f) => ({ fileName: f, url: `https://stockage.exemple/${body.kernelSlug}/${f}` })) }));
+    }
+    return new Response(`contenu de ${url}`);
+  };
+  try {
+    const st = await worker.fetch(new Request('https://api.exemple/api/state', { headers: { authorization: `Bearer ${(await (await import('../src/auth.js')).issueToken(env)).token}` } }), { ...env, HUB: { idFromName: () => 'vocalia', get: () => ({ state: () => engine.state() }) } });
+    const media = (await st.json()).creations.find((x) => x.id === clip.id).media;
+    assert.equal(media.keys.length, 2);
+    const res = await worker.fetch(new Request(media.keys[1]), env);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'image/jpeg');
+    assert.equal(await res.text(), `contenu de https://stockage.exemple/${clip.kernel}/clip/cles/apercu_003.jpg`);
+    assert.equal((await worker.fetch(new Request(media.keys[1].replace('&i=1', '&i=2')), env)).status, 404);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('phase 2 en « trop de plans ratés » sans plan fait, images clés incomplètes : « Réessayer » repart de la phase 1', async () => {
+  // Phase 1 arrêtée par son échéance après 24 images clés sur 32 ; les plans sans image ni plaque du lieu échouent dès
+  // le début de la phase 2. Une autre phase 2 sur les mêmes images (une phase 2 ne dessine jamais d'image) échouerait
+  // pareil, à chaque « Réessayer ».
+  const keysOf = (n) => Array.from({ length: n }, (_, i) => `clip/cles/apercu_${String(i).padStart(3, '0')}.jpg`);
+  const failP2 = (extra = {}) => ({
+    ok: false, partial: false, type: 'clip', outputs: {}, error: 'ClipError: trop de plans ratés (7 sur 32)', clip_error: { kind: 'fallback' },
+    done: [], todo: Array.from({ length: 32 }, (_, i) => i), ...extra,
+  });
+  const run = async (keys, result) => {
+    const ctx = setup();
+    const { engine, kaggle } = ctx;
+    const song = await readySong(engine);
+    const clip = await engine.createClip(song.id, {});
+    await engine.tick();
+    await finishRun(ctx, clip.kernel, { ...PHASE1(keys), meta: { phase: 1, shots_unique: 32 } }, 'COMPLETE', 1800);
+    assert.equal(kaggle.pushes.at(-1).slug, `${clip.kernel}-a`, 'images partielles : phase 2 lancée');
+    await finishRun(ctx, `${clip.kernel}-a`, result);
+    const c = await engine.get(clip.id);
+    assert.equal(c.status, 'error');
+    assert.equal(c.resume, null);
+    assert.equal(kaggle.pushes.length, 2, 'aucune tentative automatique : erreur de contenu sans plan fait');
+    await engine.retry(clip.id);
+    await engine.tick();
+    assert.equal(kaggle.pushes.length, 3);
+    return { ctx, clip, push: kaggle.pushes.at(-1), c: await engine.get(clip.id) };
+  };
+  let r = await run(keysOf(24), failP2());
+  assert.equal(r.push.slug, r.clip.kernel, 'nouveau départ : images clés et fiches de lieu redessinées');
+  assert.equal(jobOf(r.push).phase, 1);
+  assert.equal(r.c.images, null);
+  // Message d'avant cette version (sans clip_error) : même chose.
+  r = await run(keysOf(24), failP2({ clip_error: undefined }));
+  assert.equal(r.push.slug, r.clip.kernel);
+  // Toutes les images clés : la phase 2 seule est relancée (nouvelle graine), les images sont gardées.
+  r = await run(keysOf(32), failP2());
+  assert.equal(r.push.slug, `${r.clip.kernel}-a`);
+  assert.equal(jobOf(r.push).phase, 2);
+  assert.equal(r.c.images.count, 32);
+  // Images incomplètes mais un autre échec sans plan fait (erreur de code) : phase 2 seule, comme avant.
+  r = await run(keysOf(24), failP2({ clip_error: undefined, error: 'ValueError: x' }));
+  assert.equal(r.push.slug, `${r.clip.kernel}-a`);
+});
+
+test('phase 1 arrêtée par son échéance avant la première image clé : durée apprise, phase 1 relancée plus longue (R6)', async () => {
+  const ctx = setup();
+  const { engine, kaggle, clock } = ctx;
+  const song = await readySong(engine);
+  const clip = await engine.createClip(song.id, {});
+  await engine.tick();
+  clock.advance(60);
+  await engine.tick(); // RUNNING
+  const d1 = lastJob(kaggle).deadline_s;
+  assert.equal(d1, 4950);
+  const late = { ok: false, partial: false, type: 'clip', error: 'RuntimeError: échéance de la session atteinte avant la première image clé', outputs: {}, meta: {} };
+  await finishRun(ctx, clip.kernel, late, 'COMPLETE', d1 - 1200);
+  let c = await engine.get(clip.id);
+  assert.equal(c.status, 'pending', 'une nouvelle phase 1, sans action de sa part');
+  assert.equal(c.autoRetries, 1);
+  assert.equal(kaggle.pushes.at(-1).slug, clip.kernel);
+  assert.equal(kaggle.versions[clip.kernel], 2);
+  const p = lastJob(kaggle);
+  assert.equal(p.phase, 1);
+  // Borne basse apprise : la session entière, plus les 32 images clés qu'elle n'a pas pu dessiner.
+  assert.equal((await engine.estimates())['clip:phase1'], Math.round(d1 - 1200 + 22.5 * 32));
+  assert.equal(p.deadline_s, clipDeadline(Math.round(d1 - 1200 + 22.5 * 32)));
+  assert.ok(p.deadline_s - 1200 > d1, 'l’arrêt interne tombe après l’ancienne échéance');
+  // Encore trop court : plus de tentative automatique, « Réessayer » relance la phase 1, plus longue encore.
+  clock.advance(60);
+  await engine.tick();
+  await finishRun(ctx, clip.kernel, late, 'COMPLETE', p.deadline_s - 1200);
+  c = await engine.get(clip.id);
+  assert.equal(c.status, 'error');
+  assert.match(c.error, /n'a pas pu être créé/);
+  assert.equal(kaggle.pushes.length, 2);
+  await engine.retry(clip.id);
+  await engine.tick();
+  assert.equal(kaggle.pushes.length, 3);
+  assert.ok(lastJob(kaggle).deadline_s > p.deadline_s);
+  // Le même message en phase 2 (notebook unique ou autre) n'est pas une échéance de la phase 1.
+  const other = setup();
+  const o = await toPhase2(other);
+  await finishRun(other, o.phase2, { ...late, error: 'RuntimeError: échéance atteinte avant le premier plan' });
+  assert.equal((await other.engine.get(o.clip.id)).status, 'error');
+  assert.equal(other.kaggle.pushes.length, 2);
+});
+
+test('sessionTimeoutSeconds : la sortie propre de clip.py (MARGIN_S) a lieu avant la coupure de Kaggle (item 9)', async () => {
+  const MARGIN = pyNum('MARGIN_S');
+  assert.equal(DEADLINE_MARGIN_S, MARGIN, 'même marge d’arrêt que clip.py');
+  // clip.py compte sur une coupure à deadline_s + 900 s pour décider de monter la version sans paroles.
+  assert.match(CLIP_PY, /self\.deadline\.left\(\) \+ MARGIN_S \+ 900/);
+  assert.equal(KAGGLE_TIMEOUT_MARGIN_S, 900);
+  assert.ok(MAX_DEADLINE_S <= pyNum('MAX_DEADLINE_S'), 'jamais coupée par le plafond de normalize_params');
+  const pushes = [];
+  for (const [phases, D] of [['2', 30], ['2', 180], ['2', 480], ['1', 30], ['1', 180], ['1', 480]]) {
+    const ctx = setup({ CLIP_PHASES: phases });
+    const imp = await ctx.engine.importSong({ id: `imp00007${phases}${String(D).padStart(3, '0')}`.slice(0, 16), fileName: 'a.mp3', mime: 'audio/mpeg', sizeBytes: 1000, durationS: D });
+    const clip = await ctx.engine.createClip(imp.id, {});
+    await ctx.engine.tick();
+    if (phases === '2') {
+      await finishRun(ctx, clip.kernel, PHASE1(), 'COMPLETE', 1800);
+      await finishRun(ctx, `${clip.kernel}-a`, { ok: false, partial: true, done: [0], todo: [1, 2, 3] }, 'COMPLETE', 3600);
+    }
+    pushes.push(...ctx.kaggle.pushes);
+  }
+  // Demande ancienne sans contrat ni échéance, dont la création n'existe plus : une échéance est quand même posée.
+  const old = setup();
+  await old.engine.store.put('j:oldjob000009', { id: 'oldjob000009', kind: 'clip', target: 'gone000009', status: 'pending', createdAt: 2, startedAt: null, finishedAt: null, slug: 'vocalia-v-gone000009', version: null, params: { type: 'clip', id: 'gone000009', songDurationS: 180 }, kernelSources: [], attempts: 0, lastStatus: null, error: null, variant: 'standard' });
+  await old.engine.tick();
+  assert.equal(old.kaggle.pushes.length, 1);
+  pushes.push(...old.kaggle.pushes);
+  assert.equal(pushes.length, 3 * 3 + 3 + 1, 'phase 1, phase 2 et suite ; notebook unique ; ancienne demande');
+  for (const push of pushes) {
+    const p = jobOf(push);
+    assert.ok(p.deadline_s > 0 && p.deadline_s <= MAX_DEADLINE_S, `${push.slug} : échéance ${p.deadline_s}`);
+    assert.equal(push.timeoutSeconds, p.deadline_s + KAGGLE_TIMEOUT_MARGIN_S, push.slug);
+    assert.ok(push.timeoutSeconds <= 12 * 3600, 'sous la limite de 12 h de Kaggle');
+    const stop = p.deadline_s - MARGIN; // arrêt interne de clip.py, compté depuis son démarrage
+    assert.ok(push.timeoutSeconds - stop >= MARGIN + KAGGLE_TIMEOUT_MARGIN_S, `${push.slug} : sortie propre ${push.timeoutSeconds - stop} s avant la coupure`);
+  }
+});
+
+test('job.result.meta : shot_times, montage.timings, output et timings_model gardés, sans aucun contenu (R32)', async () => {
+  const meta = {
+    phase: 2, duration_s: 180, language: 'fr', shots_unique: 31, shots_fallback: 1, segments: 40, fps: 32,
+    shot_times: { image: { n: 31, median_s: 14.26, list: [12, 14] }, full: { n: 31, median_s: 851.2, list: Array(120).fill(850) }, 'mauvais nom': { n: 1, median_s: 1 }, hi: { n: 'x' } },
+    montage: { audio: 'aac', timings: { morceaux: 12.3, avec_paroles: 260.04, sans_paroles: 241, 'x y': 3, notes: 'texte' }, notes: ['…'] },
+    output: { files: 87, bytes: 512345678.9 }, timings_model: { fixe_s: 1500, par_plan_s: 420, plans_uniques: 31, post_s: 610 },
+    karaoke: { enabled: false, reason: 'alignement_impossible', coverage: 0.3 }, timing: { lines: [{ t: 1, text: 'paroles' }] },
+    lyrics_transcribed: 'des paroles', resources: { gpu0: 14.4 },
+  };
+  const m = clipMeta(meta);
+  assert.deepEqual(m, {
+    language: 'fr', phase: 2, shots_unique: 31, shots_fallback: 1, segments: 40,
+    shot_times: { image: { n: 31, median_s: 14.3 }, full: { n: 31, median_s: 851.2 } },
+    montage: { timings: { morceaux: 12.3, avec_paroles: 260, sans_paroles: 241 } },
+    output: { files: 87, bytes: 512345679 }, timings_model: { fixe_s: 1500, par_plan_s: 420, post_s: 610, plans_uniques: 31 },
+    karaoke: { enabled: false, reason: 'alignement_impossible' },
+  });
+  for (const k of ['timing', 'lyrics_transcribed', 'resources', 'fps', 'duration_s']) assert.ok(!(k in m), k);
+  assert.ok(!JSON.stringify(m).includes('des paroles') && !JSON.stringify(m).includes('texte'));
+  assert.equal(clipMeta(null), null);
+  assert.deepEqual(clipMeta({ language: null }), { language: null });
+  assert.deepEqual(clipMeta({ language: '<script>' }), { language: null });
+  // Gardé sur le job, fin réussie comme sortie partielle (avant : meta était perdue).
+  const ctx = setup();
+  const { clip, phase2 } = await toPhase2(ctx);
+  await finishRun(ctx, phase2, { ok: false, partial: true, done: [0, 1], todo: [2], meta });
+  const partial = [...(await ctx.engine.store.list('j:')).values()].find((j) => j.slug === phase2);
+  assert.deepEqual(partial.result.meta.shot_times.full, { n: 31, median_s: 851.2 });
+  await finishRun(ctx, `${clip.kernel}-r1`, FINAL({ meta }));
+  const done = await jobRec(ctx.engine, clip.id);
+  assert.equal(done.status, 'done');
+  assert.deepEqual(done.result.meta.output, { files: 87, bytes: 512345679 });
+  assert.deepEqual(done.result.meta.montage.timings.avec_paroles, 260);
+  assert.ok(JSON.stringify(done).length < 4000, 'job léger');
+});
+
+test('import instrumental : meta.language null accepté, aucune parole ni langue inventée (R25)', async () => {
+  const ctx = setup({ CLIP_PHASES: '1' });
+  const { engine, kaggle } = ctx;
+  const imp = await engine.importSong({ id: 'imp0000080', fileName: 'Valse_instrumentale.mp3', mime: 'audio/mpeg', sizeBytes: 1000, durationS: 120 });
+  const clip = await engine.createClip(imp.id, {});
+  await engine.tick();
+  assert.equal(lastJob(kaggle).language, null);
+  assert.equal(lastJob(kaggle).karaoke, 'off');
+  const meta = { duration_s: 120, song_duration_s: 120, language: null, source: 'import', karaoke: { enabled: false, reason: 'import_sans_paroles' } };
+  await finishRun(ctx, clip.kernel, FINAL({ outputs: { video: 'clip.mp4', poster: 'affiche.jpg', size_bytes: 1e7 }, meta, qa: { verdict: { pass: true, issues: [], warnings: [] }, signal: { duration_s: 120 } } }));
+  const c = await engine.get(clip.id);
+  assert.equal(c.status, 'ready');
+  assert.deepEqual(c.video.karaoke, { enabled: false, reason: 'import_sans_paroles' });
+  assert.equal(c.video.plain, null);
+  assert.deepEqual(c.qa, { pass: true, issues: [], recall: null, durationS: 120 });
+  const song = await engine.get(imp.id);
+  assert.equal(song.lyrics, '');
+  assert.equal(song.lyricsSource, null);
+  assert.equal(song.request.language, null);
+  assert.equal(song.lyricsTiming, null);
+  assert.equal((await jobRec(engine, clip.id)).result.meta.language, null);
+  assert.ok((await engine.state()).creations.some((x) => x.id === clip.id));
+  // Clip suivant de la même chanson : toujours sans langue ni karaoké.
+  const again = await engine.createClip(imp.id, {});
+  await engine.tick();
+  const p = jobOf(kaggle.pushes.at(-1));
+  assert.equal(kaggle.pushes.at(-1).slug, again.kernel);
+  assert.equal(p.language, null);
+  assert.equal(p.karaoke, 'off');
+  assert.equal(p.lyrics, '');
 });

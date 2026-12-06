@@ -828,46 +828,20 @@ class TestTextTools(unittest.TestCase):
         self.assertIsNone(sb.parse_json("rien du tout"))
 
     def test_clean_import_title(self):
-        """Même résultat que cleanImportTitle du Worker (valeurs relevées avec node sur worker/src/engine.js, jeux
-        d'essais de worker/test/clip.test.mjs et site_clip.test.mjs) ; import_title ne touche pas un titre propre."""
-        cases = [
-            ("Notre_chanson.mp3", "Notre chanson"),
-            ("01 - Artiste - Ma chanson.mp3", "Ma chanson"),
-            ("03_Joyeux_anniversaire.m4a", "Joyeux anniversaire"),
-            ("Track 07 - Ballade pour toi.wav", "Ballade pour toi"),
-            ("99 Luftballons.mp3", "99 Luftballons"),
-            ("2024.mp3", "2024"),
-            ("Goldman – Quand la musique est bonne (Official Video).mp3", "Quand la musique est bonne"),
-            ("Jean-Jacques.mp3", "Jean-Jacques"),
-            ("02. La vie en rose - Remastered 2011.flac", "La vie en rose"),
-            ("1, 2, 3 soleil.ogg", "1, 2, 3 soleil"),
-            ("01 Mon titre.mp3", "Mon titre"),
-            ("Artiste_-_Titre_lyrics.mp3", "Titre lyrics"),
-            ("", ""),
-            (".mp3", ""),
-            ("piste 4 - Notre valse.mp3", "Notre valse"),
-            ("Notre valse (clip officiel).mp3", "Notre valse"),
-            ("שיר_לאמא.mp3", "שיר לאמא"),
-            ("Edith Piaf - La vie en rose [HD].mp3", "La vie en rose"),
-            ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.mp3", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-            ("Chanson - live at Olympia.wav", "Chanson"),
-            ("chanson.MP3", "chanson"),
-            ("  espaces  .m4a", "espaces"),
-            ("Joyeux anniversaire - Papa", "Papa"),
-            ("Mamie - 80 ans", "80 ans"),
-            ("99 Luftballons", "99 Luftballons"),
-            ("1 2 3 Soleil", "1 2 3 Soleil"),
-            ("Piste 03 - Le phare du matin (officiel).mp3", "Le phare du matin"),
-            ("Le phare du matin", "Le phare du matin"),
-            ("Chanson - mixé.mp3", "Chanson"),
-            ("Titre\n.mp3", "Titre"),
-            ("CD1-04 Le Groupe – La Chanson [Lyrics].mp3", "La Chanson"),
-            ("07_mon_titre_prefere.m4a", "mon titre prefere"),
-            ("Chanson feat. Quelqu'un.mp3", "Chanson feat. Quelqu'un"),
-            ("03 - Artiste - Titre.mp3", "Titre"),
-        ]
+        """Même résultat que cleanImportTitle du Worker sur les cas partagés worker/test/titres_import.json (le test
+        JS vérifie le Worker et le site sur le même fichier) ; import_title ne touche pas un titre propre.
+        Écarts connus, hors du fichier, sans gravité (le titre reste valide) : un BOM en tête de nom gardé ici et
+        retiré par le Worker ; les caractères de contrôle U+001C à U+001F, espaces pour Python seulement ; « İ » et
+        « ı » turcs lus comme « i » (« LİVE ») ; au-delà de 80 caractères, Python compte un emoji pour un caractère
+        et le Worker pour deux unités."""
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                            "worker", "test", "titres_import.json")
+        self.assertTrue(os.path.isfile(path), f"cas partagés introuvables : {path}")
+        with open(path, encoding="utf-8") as f:
+            cases = json.load(f)["cas"]
+        self.assertGreaterEqual(len(cases), 60)
         for raw, want in cases:
-            self.assertEqual(sb.clean_import_title(raw), want, raw)
+            self.assertEqual(sb.clean_import_title(raw), want, ascii(raw))
         for clean in ("Joyeux anniversaire - Papa", "Mamie - 80 ans", "99 Luftballons", "1 2 3 Soleil",
                       "Le phare du matin"):
             self.assertEqual(sb.import_title(clean), clean)

@@ -891,6 +891,25 @@ class UnitTest(unittest.TestCase):
             self.assertEqual(st["shots"][str(cc)]["status"], "done")
             self.assertEqual(st["fallback"], [b, cc])
 
+        # result.todo de l'échec (hard_failure) : les plans que la suite refera vraiment, c'est-à-dire todo_ns() après
+        # adopt_previous. « fallback » : aussi les plans repris d'un voisin (hors de live()) et faits en secours (déjà
+        # dans done), sinon le Worker dimensionne la suite sur le seul plan raté ; « final » : todo_ns() seul.
+        for kind, want in (("fallback", lambda a, b, cc: sorted([a, b, cc])), ("final", lambda a, b, cc: [a])):
+            with tempfile.TemporaryDirectory() as work, mock.patch.object(common, "WORK", work):
+                c, st, a, b, cc, before, b_segs = setup(work, kind)
+                st.pop("clip_error")
+                c.job = common.Job({"type": "clip", "id": "x"})
+                self.assertEqual(c.todo_ns(), [a], kind)
+                with mock.patch.object(c, "close_session"), mock.patch.object(c, "meta", return_value={}):
+                    c.hard_failure(clip.ClipError("essai", kind=kind))
+                r = c.job.result
+                self.assertEqual(r["clip_error"], {"kind": kind})
+                self.assertEqual(st["clip_error"]["kind"], kind)
+                self.assertEqual(r["todo"], want(a, b, cc), kind)
+                self.assertIn(cc, r["done"])
+                c.adopt_previous(st)  # la suite
+                self.assertEqual(c.todo_ns(), r["todo"], kind)
+
     @unittest.skipUnless(HAS_FF, "ffmpeg absent")
     def test_sonde_ffmpeg(self):
         pr = clip.probe_ffmpeg()

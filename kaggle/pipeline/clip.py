@@ -2206,8 +2206,16 @@ class Clip:
         r["partial"] = False
         if not self.state or "storyboard" not in self.state:
             return
+        todo = self.todo_ns()
         if isinstance(err, ClipError):
             self.state["clip_error"] = {"kind": err.kind, "message": str(err)[:300]}
+            r["clip_error"] = {"kind": err.kind}
+            if err.kind == "fallback":
+                # result.todo : ce que la suite refera vraiment, pas seulement todo_ns(). adopt_previous remet en
+                # « todo » tous les plans en repli : repris d'un voisin (dropped, hors de live()), faits en secours ou
+                # gardés avec un soupçon (aussi dans done). Majorant : une reprise impossible à annuler reste gardée.
+                # Le Worker dimensionne l'échéance et le quota de la suite sur ce nombre.
+                todo = sorted(set(todo) | {int(n) for n in self.state.get("fallback") or []})
         with contextlib.suppress(Exception):
             self.close_session()
         items = [{"path": self.wpath(self.rec(n)["file"]), "label": str(n), "at": 1.0} for n in self.done_ns()]
@@ -2215,7 +2223,7 @@ class Clip:
             with contextlib.suppress(Exception):
                 clip_qa.image_sheet(items, self.wpath("planche_plans.png"))
                 r["outputs"]["sheet"] = "planche_plans.png"
-        r.update({"done": self.done_ns(), "todo": self.todo_ns()})
+        r.update({"done": self.done_ns(), "todo": todo})
         with contextlib.suppress(Exception):
             r["meta"] = self.meta()
 

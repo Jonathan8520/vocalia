@@ -3,7 +3,7 @@ import { api, ApiError, login, session, upload } from './api.js';
 import { STYLES, VISUALS, clipSeconds, clock, cover, dateFr, esc, icon, iso, labelOf, lyricsHtml, minutes, morph, shortEta, smoothDetails, toast } from './ui.js';
 import { LANGUAGES, MAX_MIX_IDEAS, MIX_LANGUAGES, cleanLang, deLang, ideasFor, inferMix, langName, langSummary, mainDir, mixExpressionCount, phraseKey } from './langues.js';
 import { cleanTiming, syncLyrics } from './synchro.js';
-import { KEYS_FIRST, activeQueue, cap, cleanImportTitle, clipStage, clipsLeft, importLanguage, karaokeOf, keysGridHtml, lyricsHeader, quotaTooLow, readyAtOf, readyFr, stageBars, stagesHtml, startsFr } from './clip.js';
+import { KEYS_FIRST, activeQueue, cap, cleanImportTitle, clipStage, clipsLeft, importLanguage, karaokeNote, karaokeOf, keyLabel, keysGridHtml, keysOf, lyricsHeader, quotaTooLow, readyAtOf, readyFr, stageBars, stagesHtml, startsFr } from './clip.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#vue');
@@ -714,7 +714,7 @@ function clipStatusText(c, job) {
 const keysOpen = new Set(); // clips dont elle a demandé à voir toutes les images
 
 function keysSection(c, mode) {
-  const n = (c.media && c.media.keys && c.media.keys.length) || 0;
+  const n = keysOf(c).length; // images reçues, parfois moins que de plans
   if (!n) return '';
   const grid = keysGridHtml(c, { all: keysOpen.has(c.id) });
   if (mode === 'ready') {
@@ -736,11 +736,11 @@ function showKey(i) {
   viewer.i = ((i % n) + n) % n;
   const img = viewer.el.querySelector('img');
   img.src = viewer.keys[viewer.i];
-  img.alt = `Image ${viewer.i + 1} sur ${n} de ton clip`;
+  img.alt = keyLabel(viewer.i, n);
   viewer.el.querySelector('.viewer-count').textContent = `${viewer.i + 1} sur ${n}`;
 }
 function openViewer(c, i) {
-  const keys = (c.media && c.media.keys) || [];
+  const keys = keysOf(c);
   if (!keys.length || typeof HTMLDialogElement !== 'function') return;
   if (!viewer) {
     const el = document.createElement('dialog');
@@ -1291,7 +1291,7 @@ function viewClip(id, fromPoll = false) {
   if (!c) return render(`<a class="back" href="#/creations">${icon('back')} Mes créations</a><div class="empty"><h2>Clip introuvable</h2></div>`, `none-${id}`);
   const job = jobFor(c);
   // L'avancement (plan, heure de fin) se met à jour sans redessiner la page (voir updateClipLive).
-  const key = [c.id, c.status, c.updatedAt, (c.media?.keys || []).length,
+  const key = [c.id, c.status, c.updatedAt, keysOf(c).length,
     job ? [job.status, job.machine, job.waitingCapacity, job.held, job.late, job.quotaWait, job.startsAt].join('-') : ''].join('|');
   const song = find(c.songId);
   // Même contenu qu'avant (mise à jour automatique) : on ne redessine pas, on rafraîchit seulement les liens.
@@ -1313,7 +1313,7 @@ function viewClip(id, fromPoll = false) {
         <div class="page-head"><p class="eyebrow">Le clip</p><h1 dir="auto" style="font-size:clamp(2rem,8vw,3rem)">${esc(c.title)}</h1>
         <p class="muted">${labelOf(VISUALS, c.request.visualStyle)} · ${vertical ? 'vertical' : 'horizontal'} · ${dateFr(c.createdAt)}</p></div>
         <video class="clip" controls playsinline preload="metadata" ${c.media?.poster ? `poster="${esc(c.media.poster)}"` : ''} src="${esc(c.media?.video || '')}" ${vertical ? 'style="max-width:420px;margin:0 auto;display:block"' : ''}></video>
-        ${karaoke === 'missed' ? '<p class="notice info small kar-note">Les paroles n\'ont pas pu être placées au bon moment&nbsp;: le clip est sans sous-titres.</p>' : ''}
+        ${karaokeNote(c) ? `<p class="notice info small kar-note">${esc(karaokeNote(c))}</p>` : ''}
         ${karaoke === 'both' ? `
         <div class="btn-stack" style="margin-top:14px">
           ${dl('download', 'Télécharger avec les paroles', 'btn-main')}
@@ -1436,7 +1436,7 @@ function viewHelp(_, fromPoll = false) {
           <p>Un clip se fait en trois étapes&nbsp;: les images, l'animation, puis le montage. La page du clip te dit où il en est (par exemple «&nbsp;Plan 12 sur 31&nbsp;») et à quelle heure il sera prêt.</p>
           <p>Au bout d'une demi-heure environ, tu peux déjà regarder les images de ton clip, pendant que Vocalia les anime.</p>
           <p>Si la réserve de la semaine est presque vide, ton clip attend qu'elle se remplisse à nouveau&nbsp;: la page t'indique quand il partira. Tu n'as rien à faire.</p></details>
-        <details><summary>Le clip avec ou sans les paroles</summary><p>Quand les paroles s'affichent dans le clip, tu peux télécharger les deux versions&nbsp;: «&nbsp;avec les paroles&nbsp;» pour chanter, «&nbsp;sans les paroles&nbsp;» si tu préfères juste les images. Si Vocalia n'arrive pas à placer les paroles au bon moment, le clip est simplement sans sous-titres.</p></details>
+        <details><summary>Le clip avec ou sans les paroles</summary><p>Quand les paroles s'affichent dans le clip, tu peux télécharger les deux versions&nbsp;: «&nbsp;avec les paroles&nbsp;» pour chanter, «&nbsp;sans les paroles&nbsp;» si tu préfères juste les images. Si Vocalia n'arrive pas à placer les paroles au bon moment, ton clip est simplement sans paroles à l'écran.</p></details>
         <details><summary>Mettre Vocalia sur l'écran d'accueil</summary>
           <p><b>iPhone</b>&nbsp;: dans Safari, touche le bouton Partager (le carré avec une flèche), puis «&nbsp;Sur l'écran d'accueil&nbsp;».</p>
           <p><b>Android</b>&nbsp;: dans Chrome, touche le menu ⋮ puis «&nbsp;Ajouter à l'écran d'accueil&nbsp;» ou «&nbsp;Installer l'application&nbsp;».</p>

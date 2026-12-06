@@ -2,7 +2,7 @@
 // Indépendante de Cloudflare pour être testée avec un stockage en mémoire (voir test/).
 import { signMedia, signPart } from './auth.js';
 import { BOOTSTRAP_TEMPLATE } from './bootstrap_tpl.js';
-import { b64encodeUtf8, clampText, newId, oneOf } from './util.js';
+import { b64encodeUtf8, clampText, clampTextWhole, newId, oneOf } from './util.js';
 
 export const STYLES = ['variete', 'pop', 'ballade', 'rock', 'rap', 'electro', 'jazz', 'gospel', 'enfant', 'folk', 'disco', 'reggae', 'bossa', 'orchestral'];
 export const VOICES = ['femme', 'homme', 'duo'];
@@ -25,17 +25,39 @@ export const DEFAULT_ESTIMATES = {
   'clip:base': 1200,
   'clip:minute': 4400,
   // Modèle mesuré : clip:base + plans uniques × clip:par_plan + clip:post × minutes de chanson.
-  'clip:par_plan': 290,
+  // clip:par_plan : rythme d'animation (secondes par plan unique, débit du pipeline sur T4 x2) de l'ordonnancement
+  // choisi, donné par estimates() : appris pour cet ordonnancement (meta.timings_model.par_plan_s, rangé sous
+  // 'clip:par_plan:<ordonnancement>', voir learnClip), sinon son défaut (SHOT_RATE_DEFAULTS).
+  'clip:par_plan': 425,
   'clip:post': 190, // secondes par minute de chanson (montage, contrôles finaux)
-  'clip:phase1': 2100, // phase 1 « images » (analyse, storyboard, images clés), démarrage compris
+  // Phase 1 « images » (analyse, storyboard, images clés, démarrage compris) d'une chanson de 3 min (32 plans) ;
+  // ramenée à la durée et au nombre de plans de chaque chanson par clipPhase1Seconds.
+  'clip:phase1': 2100,
   'clip:mesures': 0, // clips mesurés avec meta.timings_model : le modèle mesuré sert à partir de 2
 };
 
+// Rythme d'animation par défaut (s par plan unique) selon l'ordonnancement du notebook (CLIP_SCHEDULE) :
+// « independent » (défaut) : mesure M3 (docs/RESULTS.md), un plan de 5 s en ~850 s par T4, deux T4 en parallèle,
+// soit ~425 s par plan en débit (clip.py prévoit 410 s, SHOT_RATE_S, d'après les 823 s des deux plans en parallèle :
+// le Worker garde la valeur la plus prudente) ; « experts » : 290 s, estimation de clip.py, pas encore mesurée.
+export const SHOT_RATE_DEFAULTS = { independent: 425, experts: 290 };
+const SHOT_RATE_MIN_S = 10; // bornes de params.shot_rate_s, comme normalize_params de clip.py
+const SHOT_RATE_MAX_S = 3600;
+// Rythme appris et nombre de clips qui l'ont mesuré, par ordonnancement (meta:estimates) : un rythme mesuré en
+// « experts » n'est jamais envoyé à « independent » (ni l'inverse) après un changement de CLIP_SCHEDULE.
+const rateKey = (schedule) => `clip:par_plan:${schedule}`;
+const rateCountKey = (schedule) => `clip:mesures:${schedule}`;
+
 const TIMEOUTS = { lyrics: 1800, song: 3000, clip: 11.5 * 3600 };
 export const MAX_DEADLINE_S = 9 * 3600; // une session de clip n'est jamais prévue au-delà de 9 h
-const DEADLINE_MARGIN_S = 1200; // le notebook s'arrête de lui-même 20 min avant son échéance
+// Arrêt d'une session de clip : le notebook s'arrête de lui-même à deadline_s − MARGIN_S (clip.py, 20 min,
+// mesurés depuis son propre démarrage) et écrit sa sortie partielle ; Kaggle coupe à sessionTimeoutSeconds =
+// deadline_s + 15 min de temps d'exécution (pushTimeout). La sortie propre a donc lieu 35 min avant la coupure
+// (au moins MARGIN_S, démarrage du conteneur compris), et clip.py compte sur cette coupure à deadline_s + 15 min
+// pour décider s'il monte aussi la version sans paroles. Vérifié contre clip.py par worker/test/clip.test.mjs.
+export const DEADLINE_MARGIN_S = 1200;
 const CLIP_PLAN_CAP_S = 7 * 3600; // plafond de plans uniques calculé pour 7 h
-const KAGGLE_TIMEOUT_MARGIN_S = 900; // sessionTimeoutSeconds = deadline_s + 15 min
+export const KAGGLE_TIMEOUT_MARGIN_S = 900; // sessionTimeoutSeconds = deadline_s + 15 min
 // Paroles, chanson : délai dépassé si (maintenant − runningAt) > durée maximale + 10 min (Kaggle a déjà coupé).
 // Clip : au-delà de deadline_s + 10 min, le job est seulement marqué « en retard » (overdue) et reste suivi :
 // Kaggle coupe à deadline_s + 15 min de temps d'exécution (runningAt est toujours posé après le vrai démarrage),
@@ -91,24 +113,37 @@ const MSG_NEVER_STARTED = 'La machine de calcul n\'a pas pu démarrer. Tu peux r
 const pos = (v, d) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d);
 
 // Durée affichée pour un clip, toutes sessions comprises (phase 1, phase 2, suites), en secondes.
-// Formule de départ tant que moins de deux clips ont été mesurés, puis modèle mesuré au 75e centile (× 1,15).
-// Toujours plafonnée à 7 h + post × minutes (plafond de plans uniques) et sous l'échéance interne de 9 h − 20 min.
+// Tant que moins de deux clips ont été mesurés : la plus prudente de la formule de départ (temps fixe + temps par
+// minute), plafonnée à 7 h + post × minutes, et de la somme des deux phases prévues (phase 1, puis redémarrage, tous
+// les plans au rythme par défaut, montage) : avec le rythme mesuré en M3, la formule seule annonçait moins que ce que
+// la phase 2 prévoit ensuite. Cette somme n'a pas le plafond de 7 h + post × minutes, qui suppose un temps fixe de
+// clip:base alors qu'en deux phases il vaut la phase 1 plus le redémarrage (son nombre de plans est déjà plafonné par
+// clipShots) : plafonnée, elle annonçait jusqu'à 35 min de moins que le plan du Worker au-delà de ~4 min 45.
+// Puis modèle mesuré au 75e centile (× 1,15), plafonné à 7 h + post × minutes (son temps fixe appris compte déjà
+// la phase 1 et les redémarrages). Toujours sous l'échéance interne de 9 h − 20 min. Même calcul sur le site
+// (site/js/ui.js, voir le test).
 export function clipSeconds(est, durationS) {
   const e = est || {};
   const D = Number(durationS) > 0 ? Number(durationS) : 180;
   const minutes = Math.max(0.5, D / 60);
   const base = pos(e['clip:base'], DEFAULT_ESTIMATES['clip:base']);
   const post = pos(e['clip:post'], DEFAULT_ESTIMATES['clip:post']);
+  const cap = CLIP_PLAN_CAP_S + post * minutes;
   let t;
   if ((Number(e['clip:mesures']) || 0) >= 2) {
     const perShot = pos(e['clip:par_plan'], DEFAULT_ESTIMATES['clip:par_plan']);
-    t = 1.15 * (base + clipShots(e, D) * perShot + post * minutes);
-  } else t = base + pos(e['clip:minute'], DEFAULT_ESTIMATES['clip:minute']) * minutes;
-  return Math.round(Math.min(t, CLIP_PLAN_CAP_S + post * minutes, MAX_DEADLINE_S - DEADLINE_MARGIN_S));
+    t = Math.min(1.15 * (base + clipShots(e, D) * perShot + post * minutes), cap);
+  } else {
+    t = Math.max(Math.min(base + pos(e['clip:minute'], DEFAULT_ESTIMATES['clip:minute']) * minutes, cap),
+      clipPhase1Seconds(e, D) + clipWorkSeconds(e, D, clipShots(e, D)));
+  }
+  return Math.round(Math.min(t, MAX_DEADLINE_S - DEADLINE_MARGIN_S));
 }
 
 // Plans uniques prévus pour une chanson de D secondes (0,78 : part non réutilisée, refrains), sous le plafond de 7 h.
-function clipShots(e, D) {
+export function clipShots(est, durationS) {
+  const e = est || {};
+  const D = Number(durationS) > 0 ? Number(durationS) : 180;
   const minutes = Math.max(0.5, D / 60);
   const base = pos(e['clip:base'], DEFAULT_ESTIMATES['clip:base']);
   const post = pos(e['clip:post'], DEFAULT_ESTIMATES['clip:post']);
@@ -117,8 +152,43 @@ function clipShots(e, D) {
   return Math.min(Math.ceil((0.78 * D) / 4.5), ceiling);
 }
 
-export function clipPhase1Seconds(est) {
-  return Math.round(pos(est && est['clip:phase1'], DEFAULT_ESTIMATES['clip:phase1']));
+// Phase 1 « images » (CLIP_PIPELINE 1.6), modèle : temps fixe (installation, copie et chargement des poids, serveurs
+// ComfyUI) + analyse et storyboard par minute de chanson (sections de Ministral) + images clés (KEY_EST_S = 45 s de
+// clip.py sur deux T4, soit 22,5 s par plan unique). Il vaut 2 100 s pour 3 min (32 plans) ; recalé sur la durée
+// apprise 'clip:phase1' (une phase 1 ramenée à une chanson de 3 min, voir learnPhase1). Une chanson de 8 min (52 plans
+// au plafond) a ainsi une échéance de phase 1 assez longue pour toutes ses images clés.
+const P1_FIXED_S = 900;
+const P1_PER_MINUTE_S = 160;
+const P1_PER_KEY_S = 22.5;
+const P1_REF_S = 180;
+const phase1Model = (e, D) => P1_FIXED_S + P1_PER_MINUTE_S * Math.max(0.5, D / 60) + P1_PER_KEY_S * clipShots(e, D);
+
+export function clipPhase1Seconds(est, durationS) {
+  const e = est || {};
+  const D = Number(durationS) > 0 ? Number(durationS) : 180;
+  const ref = pos(e['clip:phase1'], DEFAULT_ESTIMATES['clip:phase1']);
+  return Math.round((ref * phase1Model(e, D)) / phase1Model(e, P1_REF_S));
+}
+
+// Rythme appris envoyé au notebook (params.shot_rate_s, CLIP_PIPELINE 1.2) : 'clip:par_plan' appris des clips
+// terminés avec l'ordonnancement choisi (meta.timings_model.par_plan_s ; 'clip:mesures_plan' clips, voir
+// estimates()), borné à 10..3600 s comme normalize_params de clip.py. null tant qu'aucun clip n'a été mesuré avec cet
+// ordonnancement : le notebook garde alors le rythme de son ordonnancement (SHOT_RATE_S), doublé s'il n'a qu'un GPU
+// (un rythme envoyé, lui, est pris tel quel).
+export function learnedShotRate(est) {
+  const e = est || {};
+  const r = e['clip:par_plan'];
+  if (!((Number(e['clip:mesures_plan']) || 0) >= 1) || typeof r !== 'number' || !Number.isFinite(r)) return null;
+  return Math.round(Math.min(SHOT_RATE_MAX_S, Math.max(SHOT_RATE_MIN_S, r)));
+}
+
+// params.shot_rate_s mis à jour (ou retiré) pour une nouvelle session du clip.
+function withShotRate(params, est) {
+  const out = { ...params };
+  const r = learnedShotRate(est);
+  if (r) out.shot_rate_s = r;
+  else delete out.shot_rate_s;
+  return out;
 }
 
 // Travail d'une session qui reprend `shots` plans à animer (phase 2 complète, ou suite) : temps fixe de
@@ -137,7 +207,7 @@ export function clipWorkSeconds(est, durationS, shots) {
 export function clipPhase2Seconds(est, durationS) {
   const e = est || {};
   const D = Number(durationS) > 0 ? Number(durationS) : 180;
-  return Math.max(clipSeconds(e, D) - clipPhase1Seconds(e), clipWorkSeconds(e, D, clipShots(e, D)));
+  return Math.max(clipSeconds(e, D) - clipPhase1Seconds(e, D), clipWorkSeconds(e, D, clipShots(e, D)));
 }
 
 // Durée maximale d'une session de clip (params.deadline_s) pour une estimation E (secondes).
@@ -212,8 +282,15 @@ export class Engine {
     return c;
   }
 
+  // Estimations apprises, complétées par les valeurs par défaut. 'clip:par_plan' : rythme d'animation appris avec
+  // l'ordonnancement choisi (CLIP_SCHEDULE), sinon son défaut ; 'clip:mesures_plan' : clips qui l'ont mesuré. Un
+  // ancien 'clip:par_plan' rangé sans ordonnancement est ignoré (ordonnancement inconnu).
   async estimates() {
-    return { ...DEFAULT_ESTIMATES, ...((await this.store.get('meta:estimates')) || {}) };
+    const stored = (await this.store.get('meta:estimates')) || {};
+    const schedule = clipSchedule(this.env) || 'independent';
+    const n = Number(stored[rateCountKey(schedule)]) || 0;
+    const rate = n >= 1 ? pos(stored[rateKey(schedule)], null) : null;
+    return { ...DEFAULT_ESTIMATES, ...stored, 'clip:par_plan': rate || SHOT_RATE_DEFAULTS[schedule], 'clip:mesures_plan': rate ? n : 0 };
   }
 
   // Vue complète pour le site : créations, file d'attente avec estimations, quota.
@@ -327,13 +404,13 @@ export class Engine {
     const lang = oneOf(language, LANGUAGES, null);
     // Nom de fichier coupé AVANT le nettoyage du titre (expressions régulières sur un texte borné) ; le site ne
     // passe que file.name (255 octets au plus).
-    const name = clampText(fileName, 255);
+    const name = clampTextWhole(fileName, 255);
     const song = {
       id, kind: 'song', source: 'import', createdAt: t, updatedAt: t,
       // Langue chantée : seulement si elle l'a choisie (languageChosen), sinon null : le clip la reconnaît.
       // Les imports antérieurs portent language: 'fr' mis en dur, sans languageChosen : jamais transmis.
       request: { description: '', style: '', voice: '', duration: dur && dur <= 90 ? 'courte' : 'standard', language: lang, languageChosen: !!lang, mix: '', phrases: [] },
-      title: clampText(title, 80) || cleanImportTitle(name) || 'Ma chanson', lyrics: own, lyricsSource: own ? 'perso' : null,
+      title: clampTextWhole(title, 80) || cleanImportTitle(name) || 'Ma chanson', lyrics: own, lyricsSource: own ? 'perso' : null,
       caption: '', translation: '', lyricsOptions: [], lyricsTiming: null,
       status: 'ready', jobId: null, kernel: null, qa: null, error: null, clips: [],
       audio: { store: 'files', file: clampText(name, 120) || 'chanson', mime: oneOf(mime, IMPORT_TYPES, 'audio/mpeg'), sizeBytes, durationS: dur > 0 ? Math.round(dur) : null },
@@ -476,13 +553,15 @@ export class Engine {
   }
 
   // Première session d'un clip (ou nouveau départ complet) : phase 1, ou un seul notebook si CLIP_PHASES = 1.
+  // Échéance de la phase 1 : sa durée prévue pour cette chanson (durée et nombre de plans, clipPhase1Seconds).
   async clipStart(song, clip) {
     const est = await this.estimates();
-    const params = this.clipBaseParams(song, clip);
-    const E = clipSeconds(est, clipDurationS(params));
+    const params = withShotRate(this.clipBaseParams(song, clip), est);
+    const D = clipDurationS(params);
+    const E = clipSeconds(est, D);
     if (this.clipPhases() === 2) {
       params.phase = 1;
-      params.deadline_s = clipDeadline(Math.min(E, clipPhase1Seconds(est)));
+      params.deadline_s = clipDeadline(Math.min(E, clipPhase1Seconds(est, D)));
     } else params.deadline_s = clipDeadline(E);
     return { params, sources: audioSources(params), slug: clipSlug(clip.id) };
   }
@@ -501,14 +580,15 @@ export class Engine {
   // réserve ; ni l'un ni l'autre : enchaînement normal après la phase 1 (15 min de quota suffisent).
   async startPhase2(c, from, { guard = false, retry = false, seed = null, keepPlace = true } = {}) {
     const est = await this.estimates();
-    const E2 = clipPhase2Seconds(est, clipDurationS(from.params));
-    const params = { ...from.params, phase: 2, images: { kernel: c.images.kernel, version: c.images.version }, deadline_s: clipDeadline(E2) };
+    const D = clipDurationS(from.params);
+    const E2 = clipPhase2Seconds(est, D);
+    const params = withShotRate({ ...from.params, phase: 2, images: { kernel: c.images.kernel, version: c.images.version }, deadline_s: clipDeadline(E2) }, est);
     delete params.resume;
     if (seed) params.seed = seed;
     const schedule = clipSchedule(this.env);
     if (schedule) params.schedule = schedule;
     c.phase = 2;
-    c.runS = Number.isFinite(c.phase1S) ? c.phase1S : Math.min(c.runS || 0, clipPhase1Seconds(est));
+    c.runS = Number.isFinite(c.phase1S) ? c.phase1S : Math.min(c.runS || 0, clipPhase1Seconds(est, D));
     return this.enqueue('clip', c, params, uniq([...audioSources(params), c.images.kernel]), {
       slug: `${clipSlug(c.id)}-a`, guard, needS: guard || retry ? E2 : null, createdAt: keepPlace ? from.createdAt : null,
     });
@@ -516,20 +596,26 @@ export class Engine {
 
   // Notebook de suite (CLIP_PIPELINE 4.7) : reprend la session `prev` (sortie partielle). Sa sortie est montée
   // si la session s'est terminée normalement ; sinon le notebook la lit par le lien signé resume.url.
-  // Échéance calculée sur le travail restant (plans à faire d'après result.todo, montage), jamais plus que celle de
-  // la session reprise. Quota : 1,25 × ce travail (suite automatique), plus la réserve de 2 h (« Réessayer »).
+  // Échéance calculée sur le travail restant (plans que la suite animera d'après result.todo, voir suiteTodo,
+  // montage), plafonnée par celle d'une phase 2 complète (du clip entier pour un notebook unique) ou de la session
+  // reprise si elle était plus longue : jamais par une suite précédente plus courte, qui reconduirait une échéance
+  // sous-dimensionnée de suite en suite. Quota : 1,25 × ce travail (suite automatique), plus la réserve de 2 h
+  // (« Réessayer »).
   async startSuite(c, prev, { guard = false, keepPlace = true } = {}) {
     const r = c.resume;
     const n = (c.suites || 0) + 1;
     c.suites = n;
     c.phase = prev.params.phase || null;
-    const params = { ...prev.params, resume: { kernel: r.kernel, version: r.version } }; // graine inchangée
+    const est = await this.estimates();
+    const params = withShotRate({ ...prev.params, resume: { kernel: r.kernel, version: r.version } }, est); // graine inchangée
     const todo = prev.result ? prev.result.todo : null;
     let needS = null;
     if (params.phase !== 1 && Number.isInteger(todo) && todo >= 0) {
-      needS = clipWorkSeconds(await this.estimates(), clipDurationS(params), todo);
-      const prevDeadline = Number(prev.params.deadline_s) || TIMEOUTS.clip;
-      params.deadline_s = Math.min(prevDeadline, clipDeadline(needS));
+      const D = clipDurationS(params);
+      needS = clipWorkSeconds(est, D, todo);
+      const full = clipDeadline(params.phase === 2 ? clipPhase2Seconds(est, D) : clipSeconds(est, D));
+      const cap = Math.max(full, Number(prev.params.deadline_s) || 0);
+      params.deadline_s = Math.min(cap, clipDeadline(needS));
     }
     const sources = uniq([...(prev.kernelSources || []), ...(r.mounted ? [r.kernel] : [])]);
     return this.enqueue('clip', c, params, sources, { slug: `${clipSlug(c.id)}-r${n}`, guard, needS, createdAt: keepPlace ? prev.createdAt : null });
@@ -538,13 +624,18 @@ export class Engine {
   // Nouvelle tentative d'un clip en erreur : suite si au moins un plan est sauvegardé, sinon phase 2 seule
   // (images déjà faites) ou nouveau départ, avec une nouvelle graine. Une nouvelle tentative automatique n'exige
   // pas la réserve de 2 h des chansons (seulement 1,25 × son travail) ; « Réessayer » passe le garde-fou complet.
+  // Phase 2 tombée sur « trop de plans ratés » sans aucun plan fait alors que des images clés manquent : une autre
+  // phase 2 sur les mêmes images échouerait pareil (plans sans image clé ni plaque du lieu, et une phase 2 ne
+  // dessine jamais d'image) : nouveau départ, qui redessine les images clés et les fiches de lieu.
   async relaunchClip(c, failed, { auto }) {
     if (c.resume && c.resume.jobId && (c.suites || 0) < MAX_SUITES) {
       const prev = await this.store.get(`j:${c.resume.jobId}`);
       if (prev) return this.startSuite(c, prev, { guard: !auto, keepPlace: auto });
     }
     c.resume = null;
-    if (c.images && failed && failed.params && failed.params.phase === 2) return this.startPhase2(c, failed, { guard: !auto, retry: auto, seed: newSeed(), keepPlace: auto });
+    if (c.images && failed && failed.params && failed.params.phase === 2 && !missingKeysFailure(c, failed)) {
+      return this.startPhase2(c, failed, { guard: !auto, retry: auto, seed: newSeed(), keepPlace: auto });
+    }
     const song = await this.store.get(`c:${c.songId}`);
     if (!song || !song.audio) throw new UserError('Impossible de relancer ce clip');
     return this.startClip(c, song);
@@ -882,7 +973,12 @@ export class Engine {
       Object.assign(cur, { params, kernelSources: sources, slug, guard: true });
       Object.assign(c, { kernels: uniq([...kernelsOf(c), slug]), phase: params.phase || null, runS: c.runS || 0 });
       await this.store.put(`c:${c.id}`, c);
-    } else cur.params = { ...cur.params, contract: PARAMS_CONTRACT };
+    } else {
+      // Création introuvable : jamais sans échéance (le notebook prendrait 41 400 s, sans la marge d'arrêt avant la
+      // coupure de Kaggle, voir pushTimeout).
+      const deadline = Number(cur.params.deadline_s) > 0 ? Number(cur.params.deadline_s) : clipDeadline(clipSeconds(await this.estimates(), clipDurationS(cur.params)));
+      cur.params = { ...cur.params, contract: PARAMS_CONTRACT, deadline_s: Math.min(deadline, MAX_DEADLINE_S) };
+    }
     await this.store.put(`j:${cur.id}`, cur);
     return cur;
   }
@@ -958,7 +1054,10 @@ export class Engine {
     if (job.status !== 'running') return;
     job.finishedAt = now;
     job.sessionS = Math.round(sessionSeconds(job, now));
-    job.result = { timings: (result && result.timings) || null, qa: summarizeQa(result && result.qa), partial, done: countOf(result && result.done), todo: countOf(result && result.todo) };
+    job.result = {
+      timings: (result && result.timings) || null, qa: summarizeQa(result && result.qa), partial, done: countOf(result && result.done), todo: suiteTodo(result),
+      clipError: clipErrorKind(result), meta: clipMeta(result && result.meta),
+    };
     const c = await this.store.get(`c:${job.target}`);
     if (!c || job.stop) {
       job.status = 'canceled'; // clip supprimé : aucune suite, la corbeille peut effacer ses notebooks
@@ -979,11 +1078,17 @@ export class Engine {
     if (phase === 1) {
       // Une suite de la phase 1 republie dans sa propre sortie tout ce qui était déjà fait (images clés,
       // clip/etat.json) et liste toutes les images dans outputs.keys : les images viennent de ce seul notebook.
-      c.images = { kernel: job.slug, version: job.version, files: keys, count: keys.length };
+      // shots : plans uniques du storyboard (meta.shots_unique), gardé pour savoir s'il manque des images clés
+      // (relaunchClip).
+      const known = Number.isInteger(m.shots_unique) && m.shots_unique > 0;
+      c.images = { kernel: job.slug, version: job.version, files: keys, count: keys.length, ...(known ? { shots: m.shots_unique } : {}) };
       c.error = null;
       c.resume = null; // une reprise ne concerne plus la phase 1
       c.phase1S = c.runS;
-      await this.learnPhase1(job.sessionS);
+      // Images clés manquantes (échéance de la phase 1, erreurs) : la phase 2 part de la plaque du lieu ou reprend
+      // un plan voisin ; le site ne montre que les images faites. Le temps qu'il aurait fallu compte dans l'appris.
+      const shots = known ? m.shots_unique : keys.length;
+      await this.learnPhase1(job.sessionS, clipDurationS(job.params), Math.max(0, shots - keys.length));
       await this.startPhase2(c, job, { guard: false }); // sans attendre la mère (v1) ; enregistre le clip
       return;
     }
@@ -1016,18 +1121,31 @@ export class Engine {
     await this.store.put(`c:${c.id}`, c);
   }
 
-  // Échec sans sortie partielle. Un échec définitif après des plans sauvegardés (ClipError de clip.py : « trop de
-  // plans ratés », contrôles finaux ; result.done non vide, partial: false) garde de quoi reprendre : « Réessayer »
-  // lance une suite depuis cette session (graines des plans ratés avancées par clip.py), pas une phase 2 neuve.
+  // Échec sans sortie partielle. Une seule nouvelle tentative automatique (autoRetries), dans trois cas :
+  // - erreur passagère (isTransient : session tuée, mémoire épuisée) ;
+  // - échec définitif de clip.py après des plans sauvegardés (ClipError : « trop de plans ratés » ou contrôles
+  //   finaux ; result.done non vide, partial: false ; la sorte est notée dans clip/etat.json, clip_error) : une
+  //   SUITE depuis cette session (params.resume), jamais un nouveau départ : clip.py refait les plans ratés ou en
+  //   repli avec d'autres graines, ou remonte prudemment le clip ; graine de base inchangée ;
+  // - phase 1 arrêtée par son échéance avant la première image clé : la durée de la phase 1 est apprise (borne
+  //   basse) et la phase 1 repart avec une échéance plus longue.
+  // « Réessayer » suit le même chemin (relaunchClip) : suite s'il reste une session à reprendre (c.resume).
   async clipFailed(job, st, result, c) {
     const tech = (result && result.error) || st.failure || st.status;
     job.status = 'error';
     job.error = String(tech || '').slice(0, 1500);
     await this.store.put(`j:${job.id}`, job);
-    if (result && Array.isArray(result.done) && result.done.length > 0) {
+    const saved = !!(result && Array.isArray(result.done) && result.done.length > 0);
+    if (saved) {
       c.resume = { kernel: job.slug, version: job.version, phase: job.params.phase || null, mounted: st.status === 'COMPLETE', jobId: job.id };
     }
-    if (isTransient(st, result) && (c.autoRetries || 0) < MAX_AUTO_RETRIES) {
+    const resumable = saved && isClipError(result) && (c.suites || 0) < MAX_SUITES;
+    const late = isPhase1Late(job, result);
+    if (late) {
+      const D = clipDurationS(job.params);
+      await this.learnPhase1(job.sessionS, D, clipShots(await this.estimates(), D));
+    }
+    if ((isTransient(st, result) || resumable || late) && (c.autoRetries || 0) < MAX_AUTO_RETRIES) {
       c.autoRetries = (c.autoRetries || 0) + 1; // une seule nouvelle tentative automatique
       try {
         await this.relaunchClip(c, job, { auto: true });
@@ -1055,7 +1173,10 @@ export class Engine {
     if (!cur || cur.status !== 'running') return;
     const c = await this.store.get(`c:${cur.target}`);
     cur.sessionS = Math.round(sessionSeconds(cur, this.now()));
-    cur.result = { timings: (result && result.timings) || null, qa: null, partial: !!(result && result.partial === true), done: countOf(result && result.done), todo: countOf(result && result.todo) };
+    cur.result = {
+      timings: (result && result.timings) || null, qa: null, partial: !!(result && result.partial === true), done: countOf(result && result.done), todo: suiteTodo(result),
+      clipError: clipErrorKind(result), meta: clipMeta(result && result.meta),
+    };
     if (c && !cur.stop) {
       c.spentS = Math.round((c.spentS || 0) + cur.sessionS);
       c.runS = Math.round((c.runS || 0) + cur.sessionS);
@@ -1074,13 +1195,24 @@ export class Engine {
     return this.fail(cur, c ? clipErrorMessage(c, MSG_CLIP_LATE) : MSG_CLIP_LATE, `délai dépassé (${st.status})`);
   }
 
-  // Images clés de la phase 1 : outputs.keys du résultat, sinon les fichiers clip/cles/cle_NNN.png de la sortie.
+  // Images clés de la phase 1 : outputs.keys du résultat (aperçus JPEG clip/cles/apercu_NNN.jpg, parfois moins que
+  // de plans : images manquantes à l'échéance ou après des erreurs), sinon les fichiers de la sortie, un par plan
+  // dessiné, l'aperçu de préférence à l'image clé PNG (~1,5 Mo sur un téléphone).
   async keyFiles(job, result) {
     const listed = result.outputs && Array.isArray(result.outputs.keys) ? result.outputs.keys.filter(safeOutputName) : null;
     let files = listed;
     if (!files) {
       try {
-        files = (await this.kaggle.outputs(job.slug, job.version)).map((f) => f.fileName).filter((n) => KEY_FILE.test(n)).sort();
+        const byShot = new Map();
+        for (const name of (await this.kaggle.outputs(job.slug, job.version)).map((f) => f.fileName)) {
+          const m = KEY_FILE.exec(name);
+          if (!m || !safeOutputName(name)) continue;
+          const n = parseInt(m[3], 10);
+          const preview = m[2] === 'apercu';
+          const had = byShot.get(n);
+          if (!had || (preview && !had.preview)) byShot.set(n, { name, preview });
+        }
+        files = [...byShot.entries()].sort((a, b) => a[0] - b[0]).map(([, f]) => f.name);
       } catch {
         files = [];
       }
@@ -1133,7 +1265,9 @@ export class Engine {
 
   // Clip terminé : somme des sessions (phase 1, phase 2, suites), chacune mesurée depuis son runningAt.
   // Formule de départ (clip:minute) et modèle mesuré (clip:base, clip:par_plan, clip:post) depuis meta.timings_model.
-  // Première mesure : prise telle quelle ; ensuite moyenne glissante 0,6 / 0,4.
+  // Première mesure : prise telle quelle ; ensuite moyenne glissante 0,6 / 0,4. Le rythme par plan est rangé avec
+  // l'ordonnancement qui l'a mesuré (measuredSchedule) ; un clip qui a basculé d'« experts » à « independent » en
+  // cours de route ne l'apprend pas (mélange des deux).
   async learnClip(job, c, m) {
     const est = (await this.store.get('meta:estimates')) || {};
     const minutes = Math.max(0.5, clipDurationS(job.params) / 60);
@@ -1149,17 +1283,28 @@ export class Engine {
         est[key] = Math.round(typeof est[key] === 'number' ? est[key] * 0.6 + v * 0.4 : v);
       };
       avg('clip:base', tm.fixe_s);
-      avg('clip:par_plan', tm.par_plan_s);
+      const schedule = measuredSchedule(m, job);
+      if (schedule) {
+        avg(rateKey(schedule), tm.par_plan_s);
+        est[rateCountKey(schedule)] = (Number(est[rateCountKey(schedule)]) || 0) + 1;
+      }
       avg('clip:post', tm.post_s / minutes);
       est['clip:mesures'] = (Number(est['clip:mesures']) || 0) + 1;
     }
     await this.store.put('meta:estimates', est);
   }
 
-  async learnPhase1(sessionS) {
+  // Durée d'une phase 1 ramenée à une chanson de 3 min ('clip:phase1', voir clipPhase1Seconds) : session mesurée,
+  // plus le temps des images clés qui manquent (missing), qu'elle aurait dû prendre. Une phase 1 arrêtée par son
+  // échéance (toutes les images manquent) donne ainsi une borne basse : la suivante a une échéance plus longue.
+  async learnPhase1(sessionS, durationS = 180, missing = 0) {
     if (!(sessionS > 60 && sessionS < MAX_DEADLINE_S)) return;
+    const merged = await this.estimates();
+    const D = Number(durationS) > 0 ? Number(durationS) : 180;
+    const measured = sessionS + P1_PER_KEY_S * Math.max(0, Math.round(Number(missing) || 0));
+    const ref = Math.min(MAX_DEADLINE_S, (measured * phase1Model(merged, P1_REF_S)) / phase1Model(merged, D));
     const est = (await this.store.get('meta:estimates')) || {};
-    est['clip:phase1'] = Math.round(typeof est['clip:phase1'] === 'number' ? est['clip:phase1'] * 0.6 + sessionS * 0.4 : sessionS);
+    est['clip:phase1'] = Math.round(typeof est['clip:phase1'] === 'number' ? est['clip:phase1'] * 0.6 + ref * 0.4 : ref);
     await this.store.put('meta:estimates', est);
   }
 
@@ -1283,6 +1428,16 @@ function clipSchedule(env) {
   return oneOf(String((env && env.CLIP_SCHEDULE) || '').trim(), SCHEDULES, null);
 }
 
+// Ordonnancement qui a mesuré le rythme d'un clip terminé : meta.schedule de clip.py (« independent », « experts »,
+// ou « experts->independent » après une bascule : null, mesure mêlée), sinon celui envoyé (params.schedule), sinon
+// « independent », le défaut de clip.py.
+function measuredSchedule(m, job) {
+  const s = m && typeof m.schedule === 'string' ? m.schedule.trim() : '';
+  if (s) return SCHEDULES.includes(s) ? s : null;
+  const sent = job && job.params ? job.params.schedule : null;
+  return SCHEDULES.includes(sent) ? sent : 'independent';
+}
+
 // Tous les notebooks d'une création (clip : phase 1, phase 2, suites ; anciennes créations : kernel seul).
 export function kernelsOf(c) {
   if (c && Array.isArray(c.kernels) && c.kernels.length) return uniq([...c.kernels, c.kernel]);
@@ -1298,15 +1453,59 @@ export function newSeed() {
 export function safeOutputName(f) {
   return typeof f === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$/.test(f) && !f.includes('..') && !f.includes('//');
 }
-const KEY_FILE = /(^|\/)cle_\d{3,4}\.(png|jpe?g|webp)$/;
+const KEY_FILE = /(^|\/)(cle|apercu)_(\d{3,4})\.(png|jpe?g|webp)$/;
 
 // Erreur passagère (une nouvelle tentative automatique) : session tuée sans result.json lisible, session tuée
 // avec seulement un résultat intermédiaire (clip.py réécrit result.json à chaque étape avec ok: false, error: null,
-// sans partial : noyau tué faute de RAM, session coupée par Kaggle), mémoire épuisée.
+// sans partial : noyau tué faute de RAM, session coupée par Kaggle), mémoire épuisée. Les échecs définitifs de
+// clip.py (ClipError) n'en sont pas : ils sont repris par une suite (isClipError, clipFailed).
 function isTransient(st, result) {
   if (!result) return st.status === 'ERROR' || st.status === 'CANCEL_ACKNOWLEDGED';
   if (st.status !== 'COMPLETE' && result.ok !== true && result.partial !== true && !result.error) return true;
   return /out of memory|outofmemory|mémoire épuisée|memoire epuisee|CUDA error|RemoteDisconnected|ConnectionResetError/i.test(String(result.error || ''));
+}
+
+// Échec définitif de clip.py (ClipError) : sa sorte, « fallback » (trop de plans ratés) ou « final » (contrôles
+// finaux), lue dans result.clip_error {kind} (écrit par hard_failure), sinon dans « ClipError: … » de result.error
+// (Job.run) ; null si ce n'en est pas un. Sorte inconnue : « fallback », la plus prudente pour une suite.
+function clipErrorKind(result) {
+  if (!result) return null;
+  const ce = result.clip_error;
+  if (ce && typeof ce === 'object' && ['fallback', 'final'].includes(ce.kind)) return ce.kind;
+  const err = String(result.error || '');
+  if (!/^ClipError\b/.test(err)) return null;
+  return /contrôles finaux/.test(err) ? 'final' : 'fallback';
+}
+const isClipError = (result) => clipErrorKind(result) !== null;
+
+// Plans qu'une suite de cette session animera (job.result.todo : échéance et quota de la suite, startSuite). Après
+// « trop de plans ratés », la suite refait aussi tous les plans en repli (adopt_previous de clip.py : reprises d'un
+// voisin annulées, plans faits en secours refaits), absents de todo_ns() : clip.py les met dans result.todo quand il
+// écrit result.clip_error. Sortie sans clip_error : on ajoute le nombre de plans en repli (meta.shots_fallback, sinon
+// celui du message « trop de plans ratés (N sur M) »), un majorant.
+function suiteTodo(result) {
+  const todo = countOf(result && result.todo);
+  if (todo === null || clipErrorKind(result) !== 'fallback') return todo;
+  if (result.clip_error && typeof result.clip_error === 'object') return todo;
+  const fb = result.meta && Number.isInteger(result.meta.shots_fallback) && result.meta.shots_fallback >= 0 ? result.meta.shots_fallback : 0;
+  const m = /trop de plans ratés \((\d{1,5}) sur/.exec(String(result.error || ''));
+  return todo + Math.max(fb, m ? Number(m[1]) : 0);
+}
+
+// Phase 2 en échec « trop de plans ratés » (ClipError « fallback ») sans aucun plan fait, sur des images clés
+// incomplètes (c.images.shots connu et plus grand que c.images.count) : les images manquantes en sont la cause probable.
+// Sorte lue sur job.result.clipError, sinon sur le message gardé (job.error).
+function missingKeysFailure(c, failed) {
+  const r = failed && failed.result;
+  const im = c && c.images;
+  const kind = r && r.clipError ? r.clipError : clipErrorKind({ error: failed && failed.error });
+  return !!(r && kind === 'fallback' && !(r.done > 0) && im && Number.isInteger(im.shots) && Number.isInteger(im.count) && im.count < im.shots);
+}
+
+// Phase 1 arrêtée par son échéance avant la première image clé (clip.py : « échéance de la session atteinte avant la
+// première image clé ») : échéance trop courte pour cette chanson, pas une erreur de contenu.
+function isPhase1Late(job, result) {
+  return !!(job.params && job.params.phase === 1 && result && /échéance de la session atteinte/i.test(String(result.error || '')));
 }
 
 const STEPS = ['demarrage', 'analyse', 'storyboard', 'images', 'animation', 'montage', 'controles'];
@@ -1332,6 +1531,43 @@ export function cleanProgress(body, now) {
     at: now,
     sessionId: Number.isSafeInteger(sid) && sid > 0 ? sid : null,
   };
+}
+
+// Résumé de result.meta d'un clip gardé sur le job (job.result.meta), pour Jonathan et les mesures : seulement des
+// nombres et des codes, jamais de contenu (pas de paroles, de prompts ni de chronologie). shot_times : durées par
+// étape (image clé, étages Wan, post-traitement), nombre et médiane (la liste complète reste sur Kaggle) ;
+// montage.timings : durées d'encodage par version ; output : fichiers et octets de la sortie ; timings_model : le
+// modèle appris (learnClip) ; language : langue chantée, null pour un import instrumental (R25) ; karaoké : actif
+// ou sa raison. Le rythme par plan est appris de timings_model (débit sur toutes les sessions) et non de
+// shot_times, qui donne la durée d'un plan sur un GPU, pas le débit des deux T4 ensemble.
+const META_KEY = /^[a-z][a-z0-9_]{0,23}$/;
+export function clipMeta(m) {
+  if (!m || typeof m !== 'object') return null;
+  const num = (v, max = 1e12) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? Math.round(v * 10) / 10 : null);
+  const int = (v) => (Number.isInteger(v) && v >= 0 && v <= 100_000 ? v : null);
+  const out = { language: typeof m.language === 'string' && /^[a-z]{2,3}$/.test(m.language) ? m.language : null };
+  for (const k of ['phase', 'shots_unique', 'shots_reused', 'shots_fallback', 'segments']) if (int(m[k]) !== null) out[k] = m[k];
+  if (m.shot_times && typeof m.shot_times === 'object') {
+    const st = {};
+    for (const [k, v] of Object.entries(m.shot_times).slice(0, 12)) {
+      if (!META_KEY.test(k) || !v || typeof v !== 'object' || int(v.n) === null || num(v.median_s) === null) continue;
+      st[k] = { n: v.n, median_s: num(v.median_s) };
+    }
+    out.shot_times = st;
+  }
+  const mt = m.montage && typeof m.montage === 'object' && m.montage.timings && typeof m.montage.timings === 'object' ? m.montage.timings : null;
+  if (mt) {
+    const t = {};
+    for (const [k, v] of Object.entries(mt).slice(0, 12)) if (META_KEY.test(k) && num(v) !== null) t[k] = num(v);
+    out.montage = { timings: t };
+  }
+  if (m.output && typeof m.output === 'object' && int(m.output.files) !== null && num(m.output.bytes, 1e13) !== null) {
+    out.output = { files: m.output.files, bytes: Math.round(m.output.bytes) };
+  }
+  const tm = cleanTimingsModel(m.timings_model);
+  if (tm) out.timings_model = { ...tm, ...(int(m.timings_model.plans_uniques) !== null ? { plans_uniques: m.timings_model.plans_uniques } : {}) };
+  if (m.karaoke && typeof m.karaoke === 'object') out.karaoke = { enabled: !!m.karaoke.enabled, reason: clampText(m.karaoke.reason, 80) };
+  return out;
 }
 
 function cleanTimingsModel(tm) {
@@ -1391,7 +1627,9 @@ function clipEntry(j, c, est, now, aheadClips) {
 }
 
 // Titre d'une chanson importée tiré du nom de fichier : sans extension, numéro de piste, « Artiste - »,
-// tirets bas ni mention de plateforme (« (Official Video) »). « 99 Luftballons » garde son nombre.
+// tirets bas ni mention de plateforme (« (Official Video) »). « 99 Luftballons » garde son nombre. 80 unités au plus,
+// sans couper un emoji en deux. Portages : site/js/clip.js et kaggle/pipeline/storyboard.py (cas partagés :
+// worker/test/titres_import.json).
 export function cleanImportTitle(fileName) {
   let s = String(fileName || '').replace(/\.[a-z0-9]{2,4}$/i, '').trim();
   s = s.replace(/^(?:(?:track|piste)[\s_]*\d{1,3}|\d{1,3}(?=[\s_]*[-–—._)])|0\d(?=[\s_]))[\s_]*[-–—._):]*[\s_]*/i, '');
@@ -1400,7 +1638,7 @@ export function cleanImportTitle(fileName) {
   s = s.replace(/\s*[([](?:official|officiel|officielle|clip|lyrics?|paroles|audio|vid[eé]o|hd|hq|4k|remaster(?:ed)?)[^)\]]*[)\]]\s*$/i, '');
   const parts = s.split(/\s+[-–—]\s+/);
   if (parts.length > 1 && parts.slice(1).join('').trim()) s = parts.slice(1).join(' - ');
-  return clampText(s.replace(/^[\s\-–—.]+|[\s\-–—.]+$/g, ''), 80);
+  return clampTextWhole(s.replace(/^[\s\-–—.]+|[\s\-–—.]+$/g, ''), 80);
 }
 
 export function estimateKey(job) {
