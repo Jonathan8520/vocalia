@@ -638,6 +638,7 @@ class SongRunTests(unittest.TestCase):
                                     peak_vram_gb=mock.Mock(return_value=peaks or {"cuda:0": 13.6}), full_report=report,
                                     encode_mp3=mp3, Transcriber=self.transcriber,
                                     cpu_setup=mock.Mock(return_value={"threads": 4, "threads_default": 2, "nproc": 4}),
+                                    ram_peak_gib=mock.Mock(return_value=1.5),
                                     sync_lyrics=mock.Mock(return_value=(None, {"seconds": 0.0})), _gpus=lambda: gpus), \
                 mock.patch.multiple(ae, install=mock.DEFAULT, checkpoints=mock.Mock(return_value=("ck", "cache")),
                                     load=self.load, log=mock.DEFAULT, _dit_gpu=dit_gpu):
@@ -675,7 +676,7 @@ class SongRunTests(unittest.TestCase):
         self.load.assert_called_once_with(device="cpu")
         self.transcriber.assert_called_once_with(device="cpu")
         meta = job.result["meta"]
-        self.assertEqual(meta["cpu"], {"threads": 4, "threads_default": 2, "nproc": 4})
+        self.assertEqual(meta["cpu"], {"threads": 4, "threads_default": 2, "nproc": 4, "ram_pic_gio": 1.5})
         self.assertEqual([c["config"]["seeds"] for c in fake.calls], [[42]])
         b = meta["batches"]
         self.assertEqual((b["n"], b["calls"], b["planned_calls"], b["seeds"], b["sequential"]), (2, 1, 2, [42], True))
@@ -718,8 +719,17 @@ class SongRunTests(unittest.TestCase):
         before = torch.get_num_threads()
         self.addCleanup(torch.set_num_threads, before)
         with mock.patch.dict(os.environ, {"VOCALIA_CPU_THREADS": "3"}):
-            self.assertEqual(song.cpu_setup(), {"threads": 3, "threads_default": before, "nproc": os.cpu_count()})
-        self.assertEqual(song.cpu_setup(threads=2)["threads"], 2)
+            os.environ.pop("ACESTEP_VAE_DECODE_CHUNK_SIZE", None)
+            self.assertEqual(song.cpu_setup(), {"threads": 3, "threads_default": before, "nproc": os.cpu_count(),
+                                                "vae_chunk": 1024})
+            self.assertEqual(os.environ["ACESTEP_VAE_DECODE_CHUNK_SIZE"], "1024")  # lu par ACE-Step au décodage
+        with mock.patch.dict(os.environ, {"ACESTEP_VAE_DECODE_CHUNK_SIZE": "512"}):
+            self.assertEqual(song.cpu_setup(threads=2)["threads"], 2)
+            self.assertEqual(song.cpu_setup()["vae_chunk"], 512)  # réglage déjà fixé : gardé
+        self.assertNotIn("ACESTEP_VAE_DECODE_CHUNK_SIZE", os.environ)
+
+    def test_pic_de_memoire_vive(self):
+        self.assertGreater(song.ram_peak_gib(), 0)
 
     def test_standard_song_vram_peak(self):
         # Pic remis à zéro à chaque appel : common.peak_vram_gb ne voit plus que la fin du dernier appel (11,81 Gio =

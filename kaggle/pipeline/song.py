@@ -134,6 +134,8 @@ def run(job):
     if reports[best]["lm_language"]:
         job.result["meta"]["lm_language"] = reports[best]["lm_language"]
         log("Langue devinée par le LM d'ACE-Step :", reports[best]["lm_language"], "| demandée :", language)
+    if device == "cpu":
+        job.result["meta"]["cpu"]["ram_pic_gio"] = ram_peak_gib()  # modèles, décodage VAE et Whisper compris
     job.start("paroles_synchro")
     # Vers numérotés sur le texte que voit la mère (song.lyrics = p["lyrics"]), pas sur sa version normalisée.
     display = p.get("lyrics") if isinstance(p.get("lyrics"), str) and p.get("lyrics").strip() else lyrics
@@ -248,14 +250,33 @@ def sync_lyrics(tr, path, lyrics, language="fr", sung=None):
     return timing, det
 
 
+# Décodage VAE sur CPU : ACE-Step y prend des fenêtres de 256 trames latentes avec 64 de recouvrement de chaque côté
+# (memory_utils._get_auto_decode_chunk_size, vae_decode_chunks) : 128 gardées par fenêtre, deux fois le calcul utile
+# (536 s pour 2 candidates d'une minute, banc vocalia-dev-chanson-cpu). Fenêtres de 1024 : 896 gardées, ~1,4 fois,
+# soit environ un tiers de décodage en moins, pour ~4 Go de mémoire de travail (31 Go sur la session CPU de Kaggle).
+CPU_VAE_CHUNK = 1024
+
+
 def cpu_setup(threads=None):
     """Session Kaggle sans GPU : calcul en float32 (le bfloat16 est émulé sur ce CPU, ~400 fois plus lent, mesuré) sur
-    tous les processeurs (torch n'en prend par défaut que le nombre de cœurs physiques). Renvoie ce qui est utilisé."""
+    tous les processeurs (torch n'en prend par défaut que le nombre de cœurs physiques), fenêtres de décodage VAE plus
+    grandes (CPU_VAE_CHUNK, sauf ACESTEP_VAE_DECODE_CHUNK_SIZE déjà fixé). Renvoie ce qui est utilisé."""
     import torch
     before = torch.get_num_threads()
     n = int(threads or os.environ.get("VOCALIA_CPU_THREADS") or os.cpu_count() or before)
     torch.set_num_threads(n)
-    return {"threads": torch.get_num_threads(), "threads_default": before, "nproc": os.cpu_count()}
+    os.environ.setdefault("ACESTEP_VAE_DECODE_CHUNK_SIZE", str(CPU_VAE_CHUNK))
+    return {"threads": torch.get_num_threads(), "threads_default": before, "nproc": os.cpu_count(),
+            "vae_chunk": int(os.environ["ACESTEP_VAE_DECODE_CHUNK_SIZE"])}
+
+
+def ram_peak_gib():
+    """Pic de mémoire vive du processus (ru_maxrss, en Kio sous Linux), en Gio ; None si illisible."""
+    try:
+        import resource
+        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024 ** 2, 2)
+    except Exception:
+        return None
 
 
 def _gpus():
