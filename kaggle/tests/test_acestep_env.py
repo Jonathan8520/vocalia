@@ -685,6 +685,10 @@ class SongRunTests(unittest.TestCase):
             self.result["timings"][name] = 0.0
             return 0.0
 
+        def save(self):  # instantané de ce que le Worker relirait si la session était tuée ici
+            import copy
+            self.saved = copy.deepcopy(self.result)
+
     def run_standard(self, gpu=None, peaks=None, gpus=2, fails=(), plan=None, extra=None):
         """Chanson standard, 2 candidates, graine 42 ; gpu : FakeCuda du GPU du DiT (sinon pas de CUDA) ; gpus : nombre
         de GPU vus par song (0 : session Kaggle sans GPU) ; fails : graines dont la candidate échoue aux contrôles ;
@@ -711,8 +715,12 @@ class SongRunTests(unittest.TestCase):
         self.release = mock.Mock(return_value=["lm", "model"])
         self.released_before_sync = []
 
+        self.sync_tr, self.saved_before_sync = [], []
+
         def sync(*a, **k):
             self.released_before_sync.append(self.release.called)
+            self.sync_tr.append(a[0])
+            self.saved_before_sync.append(getattr(job, "saved", None))
             return None, {"seconds": 0.0}
 
         job = self.Job({"type": "song", "lyrics": "[Verse]\nUne chanson pour toi\n[Chorus]\nLa la la",
@@ -806,6 +814,15 @@ class SongRunTests(unittest.TestCase):
         self.assertEqual(b["calls"], 2)
         self.assertIn("stopped", b)
         self.assertEqual(([r["seed"] for r in job.result["qa"]["candidates"]], files), ([42], ["chanson.mp3"]))
+        # Whisper, libéré avant la seconde candidate, est rechargé pour les paroles synchronisées (revue du
+        # 2026-12-06 : il restait à None et la chanson perdait ses paroles synchronisées en silence).
+        self.assertEqual(len(self.sync_tr), 1)
+        self.assertIsNotNone(self.sync_tr[0])
+        self.assertEqual(self.transcriber.call_count, 2)
+        # result.json réécrit avant les paroles synchronisées : cumul des appels et mesures de mémoire.
+        saved = self.saved_before_sync[0]
+        self.assertEqual((saved["meta"]["batches"]["calls"], saved["meta"]["batches"]["sequential"]), (2, True))
+        self.assertEqual(saved["meta"]["cpu"]["liberes"], ["lm", "model"])
 
     def test_sans_gpu_toutes_les_candidates_pour_le_banc(self):
         # all_candidates (banc d'essai) : la seconde est faite même si la première passe les contrôles.

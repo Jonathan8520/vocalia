@@ -820,6 +820,36 @@ test('paroles sur CPU (LYRICS_CPU) : session sans GPU, poids GGUF, file à part,
   assert.equal(est.lyrics, DEFAULT_ESTIMATES.lyrics);
 });
 
+test('chanson sur CPU plus longue que prévu : seconde candidate annoncée, pas de retard dû à l\'affluence', async () => {
+  const { engine, kaggle, clock } = setup({ MAX_RUNNING: '1', SONG_CPU: 'courte' });
+  const cpuSong = await engine.createSong({ lyrics: 'Courte\nLa la', duration: 'courte' });
+  const gpuSong = await engine.createSong({ lyrics: 'Longue\nLa la la', duration: 'standard' });
+  await engine.generateSong(cpuSong.id);
+  await engine.generateSong(gpuSong.id);
+  await engine.tick(); // les deux partent (CPU et GPU)
+  await engine.tick();
+  clock.advance(300); // délai de grâce passé : Kaggle les dit en cours, le temps compte depuis ce démarrage
+  await engine.tick();
+  const q = async (id) => (await engine.state()).queue.find((e) => e.target === id);
+  const T = DEFAULT_ESTIMATES['song:courte:cpu'];
+  const G = DEFAULT_ESTIMATES['song:standard'];
+  let c = await q(cpuSong.id);
+  assert.equal(c.status, 'running');
+  assert.equal(c.cpu, true);
+  assert.equal((await q(gpuSong.id)).cpu, false);
+  // Juste après l'estimation : la seconde candidate est comptée, la demande n'est pas en retard.
+  clock.advance(T + 120);
+  c = await q(cpuSong.id);
+  assert.equal(c.late, false);
+  assert.equal(c.remainingSeconds, Math.round(1.6 * T - (T + 120 + 60))); // 60 : démarrage compté dans l'estimation
+  // Au-delà de 1,6 × 1,15 de l'estimation : en retard, comme une chanson sur GPU au-delà de 1,15.
+  clock.advance(Math.round(T * 0.8));
+  c = await q(cpuSong.id);
+  assert.equal(c.late, true);
+  assert.equal(c.remainingSeconds, 300);
+  assert.equal((await q(gpuSong.id)).late, (T + 120 + Math.round(T * 0.8) + 60) > G * 1.15);
+});
+
 test('musique sur CPU (SONG_CPU) : durées listées seulement, mêmes poids, file et estimation à part', async () => {
   const { engine, kaggle, clock } = setup({ MAX_RUNNING: '1', SONG_CPU: ' courte ' });
   const st0 = await engine.state();

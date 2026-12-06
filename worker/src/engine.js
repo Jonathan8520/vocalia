@@ -94,6 +94,9 @@ const CLIP_RESTART_FIXED_S = 1500;
 // Jobs terminés : supprimés après 30 jours (une fois par jour), sauf ceux qu'une création désigne encore.
 const JOB_KEEP_MS = 30 * 864e5;
 const JOB_PURGE_EVERY_MS = 864e5;
+// Chanson sur CPU qui refait une candidate : durée totale ≈ 1,6 × celle d'une candidate réussie du premier coup
+// (banc vocalia-dev-chanson-cpu : ~18 min par candidate de 1 min, plus ~8 min fixes, soit ~45 contre ~27 min).
+const CPU_SONG_SECOND = 1.6;
 const START_OVERHEAD_S = 60; // de « Créer » au démarrage de la machine quand Kaggle a une place libre (mesuré : ~1 min)
 const ACTIVE_INDEX = 'meta:active'; // ids des jobs en attente ou en cours (seuls relus à chaque passage)
 
@@ -349,8 +352,12 @@ export class Engine {
         // attente dans la file de Kaggle, qui peut durer des heures, ne doit ni passer la demande « en retard » ni
         // fausser ce qu'il reste une fois la machine partie.
         const elapsed = j.runningAt ? (now - j.runningAt) / 1000 + START_OVERHEAD_S : 0;
-        late = elapsed > total * 1.15;
-        remaining = Math.max(late ? 300 : 60, total - elapsed);
+        // Chanson sur CPU (D21) : l'estimation apprise est celle d'une candidate réussie du premier coup ; passé ce
+        // temps, le notebook en fait sans doute une seconde (la première a échoué aux contrôles), soit
+        // CPU_SONG_SECOND fois plus en tout. On l'annonce au lieu de déclarer la demande en retard.
+        const expected = isCpuSong(j) && elapsed > total ? total * CPU_SONG_SECOND : total;
+        late = elapsed > expected * 1.15;
+        remaining = Math.max(late ? 300 : 60, expected - elapsed);
       } else remaining = slotWait(j) + ahead[aheadKey(j)] + total + 60;
       // machine : 'running' (le calcul tourne, ou vient de finir), 'waiting' (lancé mais Kaggle ne l'a pas encore
       // démarré, ou refusé faute de place : toutes les sessions GPU du compte sont occupées), null (en file chez nous).
@@ -359,6 +366,7 @@ export class Engine {
       queue.push({
         jobId: j.id, kind: j.kind, target: j.target, status: j.status, held: false, remainingSeconds: Math.round(remaining), totalSeconds: total,
         startedAt: j.startedAt || null, machine, waitingCapacity, late, phase: null, progress: null, quotaWait: false, startsAt: null,
+        cpu: !onGpu(j), // session sans GPU : pas d'attente de machine, un retard n'est pas dû à l'affluence
       });
       if (j.status === 'pending') ahead[aheadKey(j)] += total;
     }

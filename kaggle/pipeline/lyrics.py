@@ -26,7 +26,7 @@ from . import styles
 from .common import find_input_dir, gpu_report, local_copy, log, peak_vram_gb, pip
 from .langs import (NAMES_FR, TRANSLITERATED, find_idea, language_of, mix_ideas, mix_of, script, spelling,
                     theme_example)
-from .lyricsmetrics import TAG_FR_EN, TAG_RE, _fold, analyze, normalize_tags, verdict
+from .lyricsmetrics import TAG_FR_EN, TAG_RE, _fold, analyze, letter_script, normalize_tags, verdict
 from .textnorm import text_script
 
 REPO = "mistralai/Ministral-3-8B-Instruct-2512-BF16"
@@ -297,12 +297,18 @@ def strip_directions(lyrics, keep=()):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
+# Caractères invisibles de direction et de largeur nulle (U+200B à U+200F, U+202A à U+202E, U+2066 à U+2069, U+FEFF) :
+# vus dans une réponse de Gemma 4 autour d'un mot arabe (essai local du 2026-12-06). Sans effet à l'affichage, ils
+# fausseraient les comparaisons de texte et ce que reçoit ACE-Step.
+INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
 def parse(text, keep=()):
     """Extrait titre, description musicale et paroles de la réponse du LLM (tolérant).
     Facultatif : « EXPRESSIONS: a | b » (expressions du mélange) et un bloc « TRADUCTION: » après les paroles
     (chanson en hébreu) ; clés « expressions » et « translation », absentes si vides. keep : phrases demandées, jamais
     retirées par strip_directions (les expressions annoncées non plus)."""
-    text = text.replace("\r\n", "\n").strip()
+    text = INVISIBLE.sub("", text.replace("\r\n", "\n")).strip()
     # Réflexion de Qwen3 ou de Gemma 4, si elle s'invite malgré l'invite
     text = re.sub(r"^\s*(?:<think>.*?</think>|<\|channel>thought.*?<channel\|>)\s*", "", text, flags=re.S)
     text = re.sub(r"^```[a-z]*\n|\n```$", "", text)
@@ -467,8 +473,10 @@ class MinistralCpu(Ministral):
     def stream(self, system, user, temperature, max_new_tokens, seed):
         """Morceaux de texte écrits par le modèle, au fil de l'eau (modèle de dialogue du GGUF)."""
         msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        self.finish = None
         for ch in self.llm.create_chat_completion(messages=msgs, temperature=temperature, top_p=0.95,
                                                    max_tokens=max_new_tokens, stream=True, seed=seed):
+            self.finish = ch["choices"][0].get("finish_reason") or self.finish
             yield ch["choices"][0].get("delta", {}).get("content")
 
     def generate(self, system, user, temperature=0.8, max_new_tokens=900):
@@ -489,7 +497,50 @@ class MinistralCpu(Ministral):
         gen_s = max(end - first, 1e-3)
         return "".join(parts), {"tokens": n, "seconds": round(end - t0, 1), "prompt_s": round(first - t0, 1),
                                 "prompt_tokens_approx": prompt_tokens, "tokens_per_s": round(max(n - 1, 0) / gen_s, 2),
-                                "threads": self.threads}
+                                "threads": self.threads,
+                                # "length" : réponse coupée à max_new_tokens (boucle de répétition, ou trop long)
+                                "finish": getattr(self, "finish", None)}
+
+
+class ScriptGuard:
+    """Garde d'écriture pour llama.cpp (Gemma 4 en hébreu, D22) : processeur de logits qui interdit
+    - tout jeton contenant une lettre ni latine ni hébraïque (arabe, coréen, thaï, cyrillique...) ;
+    - juste après un jeton qui finit par une lettre hébraïque, tout jeton qui commence par une lettre latine (fragment
+      collé dans un mot : « סמingly »). Un mot latin séparé garde son espace en tête (« ␣Biscuit ») et reste permis.
+    Vus sur Gemma 4 le 2026-12-06 : 4 textes en hébreu sur 6 avaient un tel accident. Masques calculés une fois depuis le
+    vocabulaire du modèle chargé (~0,6 s pour 262 144 jetons, mesuré en local). Un jeton qui n'est qu'un morceau d'un
+    caractère (octets UTF-8 incomplets) n'est jamais interdit."""
+
+    def __init__(self, llm):
+        import numpy as np
+        t0 = time.time()
+        n = int(llm.n_vocab())
+        self.other, self.latin_start, self.he_end = (np.zeros(n, dtype=bool) for _ in range(3))
+        partial = 0
+        for i in range(n):
+            try:
+                s = llm.detokenize([i]).decode("utf-8")
+            except UnicodeDecodeError:
+                partial += 1
+                continue
+            scripts = {letter_script(c) for c in s if c.isalpha()}
+            self.other[i] = "other" in scripts
+            self.latin_start[i] = bool(s) and s[0].isalpha() and letter_script(s[0]) == "latin"
+            self.he_end[i] = bool(s) and s[-1].isalpha() and letter_script(s[-1]) == "he"
+        self.mismatch = 0  # appels où le tableau de logits n'a pas la taille du vocabulaire (garde inactive)
+        self.stats = {"vocab": n, "other": int(self.other.sum()), "latin_start": int(self.latin_start.sum()),
+                      "he_end": int(self.he_end.sum()), "partial": partial, "seconds": round(time.time() - t0, 1)}
+        log("Garde d'écriture :", self.stats)
+
+    def __call__(self, input_ids, scores):
+        import numpy as np
+        if len(scores) != len(self.other):
+            self.mismatch += 1
+            return scores
+        scores[self.other] = -np.inf
+        if len(input_ids) and 0 <= int(input_ids[-1]) < len(self.he_end) and self.he_end[int(input_ids[-1])]:
+            scores[self.latin_start] = -np.inf
+        return scores
 
 
 class _PromptedCpu(MinistralCpu):
@@ -498,27 +549,38 @@ class _PromptedCpu(MinistralCpu):
     lus comme tels (create_completion sans suffixe : special=True) ; BOS ajouté par llama.cpp si le modèle le veut."""
     STOP = []
     SAMPLING = {}
+    SCRIPT_GUARD = False  # ScriptGuard pendant l'écriture
+    guard = None
 
     @staticmethod
     def prompt(system, user):
         raise NotImplementedError
 
     def stream(self, system, user, temperature, max_new_tokens, seed):
+        kw, self.finish = {}, None
+        if self.SCRIPT_GUARD:
+            from llama_cpp import LogitsProcessorList
+            if self.guard is None:  # le vocabulaire ne change pas quand le modèle est rechargé (probe_threads)
+                self.guard = ScriptGuard(self.llm)
+            kw["logits_processor"] = LogitsProcessorList([self.guard])
         for ch in self.llm.create_completion(prompt=self.prompt(system, user), temperature=temperature,
                                              max_tokens=max_new_tokens, stream=True, seed=seed, stop=self.STOP,
-                                             **self.SAMPLING):
+                                             **self.SAMPLING, **kw):
+            self.finish = ch["choices"][0].get("finish_reason") or self.finish
             yield ch["choices"][0].get("text")
 
 
 class Qwen3Cpu(_PromptedCpu):
     """Qwen3-8B en GGUF Q4_K_M (officiel, Apache 2.0) avec llama.cpp sur CPU, sans mode réflexion : candidat pour les
     chansons entièrement en hébreu, comparé à Ministral sur CPU dans les mêmes conditions. Invite ChatML avec le bloc
-    de réflexion vide que produit enable_thinking=False dans le modèle officiel. Réglages recommandés par Qwen sans
-    réflexion : top_p 0,8, top_k 20."""
+    de réflexion vide que produit enable_thinking=False dans le modèle officiel. Réglages de la carte du dépôt GGUF
+    (révision épinglée, enable_thinking=False) : top_p 0,8, top_k 20, min_p 0 (llama-cpp-python mettrait 0,05). Écarts
+    voulus : température de write() (0,8 puis plus sage, comme les autres moteurs ; Qwen dit 0,7) et presence_penalty
+    à 0 au lieu de 1,5, pour que le refrain soit repris mot pour mot. Écarté pour l'hébreu (jury du 2026-12-06)."""
     name = "qwen3-8b-cpu"
     gguf = (QWEN_GGUF_CACHE, QWEN_GGUF_REPO, QWEN_GGUF_FILE, QWEN_GGUF_REV)
     STOP = ["<|im_end|>", "<|endoftext|>"]
-    SAMPLING = {"top_p": 0.8, "top_k": 20}
+    SAMPLING = {"top_p": 0.8, "top_k": 20, "min_p": 0.0}
 
     @staticmethod
     def prompt(system, user):
@@ -535,6 +597,7 @@ class Gemma4Cpu(_PromptedCpu):
     gguf = (GEMMA_GGUF_CACHE, GEMMA_GGUF_REPO, GEMMA_GGUF_FILE, GEMMA_GGUF_REV)
     STOP = ["<turn|>", "<|turn>"]
     SAMPLING = {"top_p": 0.95, "top_k": 64}
+    SCRIPT_GUARD = True
 
     @staticmethod
     def prompt(system, user):
@@ -588,8 +651,8 @@ def translate_literal(engine, lyrics, temperature=0.2):
     si la réponse n'a pas la forme attendue (une ligne par vers, balises gardées)."""
     text, stats = engine.generate(LITERAL_SYSTEM, lyrics.strip(), temperature=temperature,
                                   max_new_tokens=min(2400, 60 + 30 * len(lyrics.splitlines())))
-    text = re.sub(r"^\s*(?:<think>.*?</think>|<\|channel>thought.*?<channel\|>)\s*", "", text.replace("\r\n", "\n"),
-                  flags=re.S).strip()
+    text = re.sub(r"^\s*(?:<think>.*?</think>|<\|channel>thought.*?<channel\|>)\s*", "",
+                  INVISIBLE.sub("", text.replace("\r\n", "\n")), flags=re.S).strip()
     text = re.sub(r"^```[a-z]*\n|\n```$", "", text).strip()
     text = re.sub(r"^\**\s*TRADUCTION\s*\**\s*:[ \t]*\n?", "", text, flags=re.I)
     text = normalize_tags(re.sub(r"\*\*|__", "", text)).strip()
@@ -626,6 +689,12 @@ def write_checked(engine, p, tries=3):
     return best, attempts
 
 
+def _guard_meta(job, engine):
+    g = getattr(engine, "guard", None)
+    if g is not None:
+        job.result["meta"]["script_guard"] = {**g.stats, "mismatch": g.mismatch}
+
+
 def run(job):
     p = job.params
     job.start("chargement_modele")
@@ -644,6 +713,7 @@ def run(job):
             job.stop(f"traduction_{name}")
             out.append({"name": name, "translation": text, "stats": stats})
         job.result["meta"]["bench"] = out
+        _guard_meta(job, engine)
         return
 
     if p.get("type") == "lyrics_bench":
@@ -664,6 +734,7 @@ def run(job):
                             **{k: r.get(k) for k in ("title", "caption", "lyrics", "translation", "expressions", "raw")},
                             "metrics": m, "verdict": v, "stats": attempts[-1]["stats"]})
         job.result["meta"]["bench"] = out
+        _guard_meta(job, engine)
         job.result["meta"]["vram_pic_go"] = peak_vram_gb()
         return
 
@@ -681,3 +752,4 @@ def run(job):
         job.result["meta"]["translation"] = r["translation"]
     if m.get("mix_expressions"):
         job.result["meta"]["mix_expressions"] = m["mix_expressions"]
+    _guard_meta(job, engine)

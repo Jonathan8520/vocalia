@@ -169,7 +169,7 @@ Notebook `vocalia-dev-paroles-cpu` (v1), **sans GPU**, même banc que Ministral 
   - refrains répétés mot pour mot ;
   - rimes faibles, comme sur GPU ;
   - une erreur factuelle (« vingt-sept automnes » pour 70 ans) et un mot déformé (« défait'ère »). La version GPU a aussi ses maladresses.
-- **Temps attendu d'une demande** : environ 5 à 7 min, du clic aux paroles prêtes. Sur GPU, il faut 5 min **plus** l'attente d'une T4 (0 à 5 h mesurées, B5).
+- **Temps attendu d'une demande** : environ 5 à 7 min, du clic aux paroles prêtes (8 min 13 s mesurées ensuite en production, ligne D20 du journal). Sur GPU, il faut 5 min **plus** l'attente d'une T4 (0 à 5 h mesurées, B5).
 
 **Premier essai réel depuis le site** (2026-12-06, Worker déployé avec `LYRICS_CPU = "1"`, description de test : un départ à la retraite, pêche et vieux vélo ; création supprimée ensuite) :
 
@@ -185,10 +185,10 @@ Même moteur que ci-dessus (Ministral 3 8B GGUF Q4_K_M, 4 fils), descriptions de
 
 - **Quelques mots d'hébreu dans une chanson française** (`vocalia-dev-paroles-mix-cpu`, 2 descriptions × 2 essais) :
   - 92 à 232 s par proposition ;
-  - 3 propositions sur 4 bonnes à la lecture : français correct, mots hébreux glissés au bon endroit, ח écrit « kh » ;
+  - 3 propositions sur 4 bonnes à la lecture : français correct, mots hébreux glissés au bon endroit, ח écrit « 'h » (graphie d'affichage ; ACE-Step reçoit « kh » via `pronounce.to_singing`, D18) ;
   - la 4e (Hanouka, essai 2) contenait des vers entiers en anglais, que les contrôles laissaient passer. **Correctif** (commit `1139f6c`) : contrôle `english_lines` (deux vers en anglais ou plus font refuser la proposition, sauf si l'anglais est la langue du mélange) et `bracket_lines` (strophes entre crochets).
 - **Chansons entièrement en hébreu** (`vocalia-dev-paroles-he-cpu`, 3 descriptions × 2 essais) :
-  - 2,7 jetons/s (3,3 en français : l'hébreu prend plus de jetons par mot), soit 163 à 475 s par proposition ;
+  - 2,7 jetons/s, comme la sonde française de cette même session (2,8, contre 3,4 dans la session du mélange) : l'écart vient de la machine, pas de la langue. Les propositions sont plus longues en hébreu (455 à 1 034 jetons contre ~300), soit 163 à 475 s par proposition ;
   - contrôles : 1 sur 6 au départ, presque toujours pour « trop de vers longs ». L'estimation des syllabes en hébreu (sans voyelles écrites) compte en moyenne **1,7 syllabe de trop par vers** (9 vers comptés à la main). Le seuil sur l'estimation passe donc de 12 à 14 en hébreu (commit `b70344f`). Rejoué : **4 sur 6** ;
   - à la lecture, l'hébreu est faible : accords de genre erronés, quelques mots inventés. Le Q4 sur CPU n'y est peut-être pas pour rien. Une comparaison avec Qwen3 sur GPU attend une T4 (M2, décision de l'hébreu à venir). En attendant, les chansons en hébreu restent possibles mais à relire.
 
@@ -229,7 +229,7 @@ Notebook `vocalia-dev-chanson-cpu` (v1), **sans GPU**, chanson courte (60 s), pa
 | **Total dans le notebook** | **2 603 s (43 min)** |
 
 - **Qualité mesurée** : les deux candidates passent les contrôles. Rappel Whisper 0,67 (retenue) et 0,42, silence 1,5 à 2,8 %, crête −1,1 à −1,7 dBFS. C'est dans la fourchette des chansons faites sur T4 (rappel 0,50 à 0,93). Paroles synchronisées : confiance 0,97, 12 vers sur 12 chantables.
-- **Lecture** : environ 22 min par candidate (LM 470 s, diffusion 180 s, VAE 270 s, Whisper 140 s) plus ~7 min fixes. D'où le choix d'**une candidate à la fois sur CPU** : la seconde n'est faite que si la première échoue aux contrôles (`song.generate_until_pass`). Attendu : ~27 min quand la première passe, ~45 min sinon.
+- **Lecture** : environ 18 min par candidate (LM phase 2 470 s, diffusion 180 s, VAE 270 s, Whisper 140 s ; 19 min avec la phase 1 du LM, refaite à chaque appel) plus ~7 à 8 min fixes (installation, poids, chargement, phase 1, paroles synchronisées, MP3). D'où le choix d'**une candidate à la fois sur CPU** : la seconde n'est faite que si la première échoue aux contrôles (`song.generate_until_pass`). Attendu : ~27 min quand la première passe, ~45 min sinon.
 - **Comparaison** : 8 min sur T4, mais 3 à 5 h d'attente de machine mesurées ce week-end (B5). Sur CPU, la session démarre tout de suite.
 - **Décodage VAE** : sur CPU, ACE-Step décode par fenêtres de 256 trames latentes avec 64 trames de recouvrement de chaque côté. Il n'en garde que 128 par fenêtre, soit 1,94 à 1,99 fois le calcul utile (calculé avec les bornes de `vae_decode_chunks`, pour 60 à 240 s). Fenêtres de 512 sur CPU (`song.CPU_VAE_CHUNK`) : 1,26 à 1,32 fois, environ un tiers de décodage en moins attendu, à mesurer. 1024 aurait gagné 0,2 de plus pour deux fois la mémoire de travail : écarté après l'incident ci-dessous. Le pic de mémoire vive est désormais noté (`meta.cpu.ram_pic_gio_musique` et `ram_pic_gio`).
 - **Premier essai depuis le site : session tuée faute de mémoire vive** (2026-12-06, chanson courte de test, Worker avec `SONG_CPU = "courte"`, code au commit `1391b3e`). La session Kaggle a démarré tout de suite, sans file d'attente.

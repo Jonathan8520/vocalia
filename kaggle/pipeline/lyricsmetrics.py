@@ -106,7 +106,8 @@ def _is_hebrew(w):
     return bool(tn.HE_LETTER.match(w))
 
 
-def _script(c):
+def letter_script(c):
+    """Écriture d'une lettre : "he" (hébreu, yiddish), "latin" ou "other" (arabe, coréen, thaï, cyrillique...)."""
     if tn.HE_LETTER.match(c):
         return "he"
     return "latin" if unicodedata.name(c, "").startswith("LATIN") else "other"
@@ -119,7 +120,7 @@ def stray_words(lines):
     out = []
     for l in lines:
         for w in _words(l):
-            scripts = {_script(c) for c in w}
+            scripts = {letter_script(c) for c in w}
             if "other" in scripts or scripts >= {"he", "latin"}:
                 out.append(w)
     return list(dict.fromkeys(out))

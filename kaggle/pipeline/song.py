@@ -107,12 +107,16 @@ def run(job):
     gen_dir = os.path.join(TMP, "gen")
     tr = None
 
-    def check(a):
+    def whisper():
+        # Chargé à la demande : au premier contrôle, puis de nouveau après drop_whisper (CPU).
         nonlocal tr
         if tr is None:
             tr = Transcriber(device=("cuda:1" if _gpus() > 1 else "cuda:0") if device == "cuda" else "cpu")
             job.result["meta"]["whisper_source"] = tr.source
-        r = full_report(a["path"], lyrics, tr, language=language, mix=mix, phrases=phrases)
+        return tr
+
+    def check(a):
+        r = full_report(a["path"], lyrics, whisper(), language=language, mix=mix, phrases=phrases)
         r["seed"] = (a.get("params") or {}).get("seed")
         r["lm_language"] = _lm_language(a)
         log("Contrôle :", r["verdict"], r.get("intelligibility"), r["signal"])
@@ -152,10 +156,17 @@ def run(job):
         # session CPU manque de mémoire vive (tuée le 2026-12-06). Sur GPU, Whisper a son propre GPU : rien à faire.
         job.result["meta"]["cpu"]["ram_pic_gio_musique"] = ram_peak_gib()
         job.result["meta"]["cpu"]["liberes"] = acestep_env.release(dit, llm)
+        job.save()  # si la session est tuée pendant la suite, le Worker relit ces mesures (cumul, pics, temps)
     job.start("paroles_synchro")
+    try:
+        # Whisper a pu être libéré (drop_whisper) avant une seconde candidate qui n'a pas pu se faire : rechargé ici.
+        tr_sync = whisper()
+    except Exception as e:  # la synchro est un plus : sans Whisper, paroles fixes (sync_lyrics rend None)
+        log("Whisper indisponible pour les paroles synchronisées :", repr(e)[:300])
+        tr_sync = None
     # Vers numérotés sur le texte que voit la mère (song.lyrics = p["lyrics"]), pas sur sa version normalisée.
     display = p.get("lyrics") if isinstance(p.get("lyrics"), str) and p.get("lyrics").strip() else lyrics
-    timing, sync = sync_lyrics(tr, audios[best]["path"], display, language,
+    timing, sync = sync_lyrics(tr_sync, audios[best]["path"], display, language,
                                sung=to_singing(display, language, mix, het=het, fin=fin, phrases=phrases))
     job.stop("paroles_synchro")
     if device == "cpu":
@@ -246,6 +257,7 @@ def generate_until_pass(job, dit, llm, kw, n, duration_s, seed, save_dir, check,
         if failed:
             meta["batches"]["stopped"] = failed
         timings.update({k: round(v, 1) for k, v in spent.items() if k in timings})
+        job.save()  # le dernier save (fin des contrôles) précède ce cumul
     return audios, reports
 
 

@@ -17,6 +17,16 @@ from pipeline import lyrics  # noqa: E402
 LOADS = []
 SEEDS = []
 PROMPTS = []
+# Petit vocabulaire pour la garde d'écriture : vide (jeton spécial), latin, hébreu, retour à la ligne, fragment latin,
+# arabe, octet isolé d'une lettre hébraïque (morceau de caractère).
+VOCAB = [b"", "TITRE:".encode(), " שיר".encode(), b"\n", b"ingly", " بكل".encode(), b"\xd7", " Biscuit".encode()]
+
+
+class FakeLPL(list):
+    def __call__(self, input_ids, scores):
+        for proc in self:
+            scores = proc(input_ids, scores)
+        return scores
 
 
 class FakeLlama:
@@ -27,6 +37,12 @@ class FakeLlama:
 
     def tokenize(self, b):
         return b.split()
+
+    def n_vocab(self):
+        return len(VOCAB)
+
+    def detokenize(self, ids):
+        return b"".join(VOCAB[i] for i in ids)
 
     def create_chat_completion(self, messages, temperature, top_p, max_tokens, stream, seed):
         assert stream and messages[0]["role"] == "system" and messages[1]["role"] == "user"
@@ -39,9 +55,14 @@ class FakeLlama:
             yield {"choices": [{"delta": {"content": w}}]}
         yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
 
-    def create_completion(self, prompt, temperature, top_p, top_k, max_tokens, stream, seed, stop):
+    def create_completion(self, prompt, temperature, top_p, top_k, max_tokens, stream, seed, stop, **kw):
         assert stream
-        PROMPTS.append({"prompt": prompt, "top_p": top_p, "top_k": top_k, "stop": stop, "max_tokens": max_tokens})
+        PROMPTS.append({"prompt": prompt, "top_p": top_p, "top_k": top_k, "stop": stop, "max_tokens": max_tokens, **kw})
+        if kw.get("logits_processor") is not None:  # comme llama.cpp : logits de tout le vocabulaire, dans l'ordre
+            import numpy as np
+            lp = kw["logits_processor"]
+            PROMPTS[-1]["after_hebrew"] = list(lp(np.array([1, 2], dtype=np.intc), np.zeros(len(VOCAB), np.single)))
+            PROMPTS[-1]["after_latin"] = list(lp(np.array([2, 1], dtype=np.intc), np.zeros(len(VOCAB), np.single)))
         SEEDS.append(seed)
         for w in ["TITRE:", " שיר", "\n", "PAROLES:\n", "[Verse 1]"]:
             yield {"choices": [{"text": w, "finish_reason": None}]}
@@ -51,7 +72,8 @@ class FakeLlama:
 class MinistralCpuTest(unittest.TestCase):
     def setUp(self):
         LOADS.clear()
-        self.mods = mock.patch.dict(sys.modules, {"llama_cpp": types.SimpleNamespace(Llama=FakeLlama)})
+        self.mods = mock.patch.dict(sys.modules, {"llama_cpp": types.SimpleNamespace(Llama=FakeLlama,
+                                                                                    LogitsProcessorList=FakeLPL)})
         self.mods.start()
         self.addCleanup(self.mods.stop)
         self.pip = mock.patch.object(lyrics, "pip")
@@ -121,8 +143,10 @@ class MinistralCpuTest(unittest.TestCase):
         p = PROMPTS[-1]
         self.assertEqual(p["prompt"], "<|im_start|>system\nTu es parolier.<|im_end|>\n<|im_start|>user\nUne chanson"
                                       "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
-        self.assertEqual((p["top_p"], p["top_k"], p["stop"], p["max_tokens"]),
-                         (0.8, 20, ["<|im_end|>", "<|endoftext|>"], 1800))
+        self.assertEqual((p["top_p"], p["top_k"], p["min_p"], p["stop"], p["max_tokens"]),
+                         (0.8, 20, 0.0, ["<|im_end|>", "<|endoftext|>"], 1800))
+        self.assertNotIn("logits_processor", p)  # pas de garde d'écriture pour Qwen3
+        self.assertEqual(st["finish"], "stop")
         self.assertEqual(e.name, "qwen3-8b-cpu")
         self.assertIsInstance(e, lyrics.MinistralCpu)  # même banc (fils), mêmes consignes
 
@@ -149,6 +173,16 @@ class MinistralCpuTest(unittest.TestCase):
         self.assertEqual(p["prompt"], "<|turn>system\nTu es parolier.<turn|>\n<|turn>user\nUne chanson<turn|>\n"
                                       "<|turn>model\n<|channel>thought\n<channel|>")
         self.assertEqual((p["top_p"], p["top_k"], p["stop"]), (0.95, 64, ["<turn|>", "<|turn>"]))
+        # Garde d'écriture : arabe toujours interdit ; fragment latin interdit juste après une lettre hébraïque, mot
+        # latin avec son espace permis ; octet isolé et jeton vide jamais interdits.
+        inf = float("-inf")
+        self.assertEqual(p["after_hebrew"], [0, inf, 0, 0, inf, inf, 0, 0])
+        self.assertEqual(p["after_latin"], [0, 0, 0, 0, 0, inf, 0, 0])
+        self.assertEqual({k: e.guard.stats[k] for k in ("vocab", "other", "latin_start", "he_end", "partial")},
+                         {"vocab": 8, "other": 1, "latin_start": 2, "he_end": 1, "partial": 1})
+        guard = e.guard
+        e.generate("Tu es parolier.", "Encore", 0.8, 900)
+        self.assertIs(e.guard, guard)  # masques calculés une seule fois
         with mock.patch.object(lyrics, "Gemma4Cpu", return_value="g") as m:
             self.assertEqual(lyrics._engine("gemma4-cpu"), "g")
         m.assert_called_once_with()
@@ -177,6 +211,10 @@ class MinistralCpuTest(unittest.TestCase):
                     "Verse 1\nLe soleil se lève\nFait des faits\nChorus\nNotre Rivka"):
             with mock.patch.object(lyrics, "log"):
                 self.assertEqual(lyrics.translate_literal(Fake(bad), lyr)[0], "")
+
+    def test_caracteres_invisibles_retires(self):
+        r = lyrics.parse("TITRE: Le jardin\nPAROLES:\n[Verse 1]\nשיר \u2067\u202bשל\u202c\u2069 אהבה\u200f\n")
+        self.assertEqual(r["lyrics"], "[Verse 1]\nשיר של אהבה")
 
     def test_reflexion_retiree_des_paroles(self):
         for head in ("<think>\nJe réfléchis.\n</think>\n\n", "<|channel>thought\nJe réfléchis.\n<channel|>"):

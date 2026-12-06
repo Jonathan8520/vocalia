@@ -181,7 +181,7 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
   - Le Worker gère deux files qui ne s'attendent pas : GPU (`MAX_RUNNING`) et CPU (`MAX_RUNNING_CPU`).
 - **Pourquoi** :
   - Sur GPU, chaque demande de paroles attendait une T4 : jusqu'à 4 h 55 mesurées (B5). Une session CPU démarre en quelques secondes, même quand les deux places GPU sont prises.
-  - Banc `vocalia-dev-paroles-cpu` : 5 propositions sur 6 passent les contrôles (4 sur 6 sur GPU), avec une qualité comparable à la lecture, à 3,4 jetons/s. Une demande prend environ 5 à 7 min au lieu de « 5 min + l'attente d'une T4 ».
+  - Banc `vocalia-dev-paroles-cpu` : 5 propositions sur 6 passent les contrôles (4 sur 6 sur GPU), avec une qualité comparable à la lecture, à 3,4 jetons/s. Une demande prend environ 5 à 7 min au lieu de « 5 min + l'attente d'une T4 » (8 min 13 s mesurées ensuite du clic aux paroles, voir RESULTS).
   - Les paroles ne consomment plus de quota GPU.
   - Une seule attente de T4 par chanson au lieu de deux : la musique.
 - **Alternatives écartées** :
@@ -203,7 +203,7 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
   - Le Worker garde une place CPU pour les paroles (`MAX_RUNNING_SONG_CPU`, défaut : `MAX_RUNNING_CPU − 1`) et annonce une attente honnête.
   - Mémoire vive (31 Go, tout en float32) : ACE-Step est libéré avant les paroles synchronisées, et Whisper avant une seconde candidate. Sans cela, la première chanson de test a été tuée (voir RESULTS, « Chanson sur CPU »).
 - **Pourquoi** :
-  - Banc `vocalia-dev-chanson-cpu` : 43 min pour 2 candidates, les deux réussies (rappel Whisper 0,67 et 0,42, dans la fourchette des chansons faites sur T4). Environ 22 min par candidate : une à la fois donne ~27 min quand la première passe.
+  - Banc `vocalia-dev-chanson-cpu` : 43 min pour 2 candidates, les deux réussies (rappel Whisper 0,67 et 0,42, dans la fourchette des chansons faites sur T4). Environ 18 min par candidate (19 avec la phase 1 du LM, refaite à chaque appel) plus ~7 à 8 min fixes : une à la fois donne ~27 min quand la première passe.
   - Sur T4, la même chanson prend 8 min, mais une T4 se fait attendre 3 à 5 h ce week-end (B5). Une session CPU démarre tout de suite. Un résultat sûr en une demi-heure vaut mieux qu'un résultat incertain entre 10 min et 5 h.
   - Aucun quota GPU consommé : les 30 h restent pour les clips.
 - **Alternatives écartées** :
@@ -211,5 +211,5 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
   - Lancer les deux et garder la première arrivée : même problème, et gaspille une place GPU et du quota.
   - LM 0.6B d'ACE-Step sur CPU (environ 3 fois plus rapide sur la phase 2) : qualité non mesurée, un poids de plus à mettre en cache. À essayer si les 27 min déçoivent.
   - Regrouper les candidates dans un seul passage du LM (la voie PyTorch d'ACE-Step les traite l'une après l'autre) : demanderait de réécrire une partie de la génération d'ACE-Step. Écarté pour l'instant.
-- **Chansons standard (3 min)** : restent sur GPU (14 min de calcul + l'attente) tant que le banc CPU de 3 min n'est pas mesuré. Elles passeront sur CPU (`SONG_CPU = "courte,standard"`) si elles y prennent nettement moins que les attentes mesurées.
+- **Chansons standard (3 min)** : restent sur GPU (~14 min de calcul estimées, pas encore mesurées, + l'attente) tant que le banc CPU de 3 min n'est pas mesuré. Elles passeront sur CPU (`SONG_CPU = "courte,standard"`) si elles y prennent nettement moins que les attentes mesurées.
 - **Revenir en arrière** : `SONG_CPU = ""`, puis redéployer le Worker.

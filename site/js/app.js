@@ -601,7 +601,7 @@ function waitingBlock(c, job, what) {
       <div class="vinyl" style="--label:${color}"></div>
       <p class="eyebrow"><span class="bars"><i></i><i></i><i></i></span>${label}</p>
       ${late ? `<p class="eta">Bientôt</p>
-      <p class="muted">Ça prend plus longtemps que prévu&nbsp;: les machines de calcul gratuites sont très demandées en ce moment. ${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dès que possible.</p>` : `
+      <p class="muted">Ça prend plus longtemps que prévu${job.cpu ? '' : '&nbsp;: les machines de calcul gratuites sont très demandées en ce moment'}. ${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dès que possible.</p>` : `
       <p class="eta" data-eta="${Date.now() + remaining * 1000}">${shortEta(remaining)}</p>
       <p class="muted">${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dans <span data-eta-text>${minutes(remaining)}</span>.</p>`}
       <div class="progress" aria-hidden="true"><span data-progress="${total}" style="width:${Math.min(97, Math.max(4, 100 * (1 - remaining / (total + (queued ? remaining : 0)))))}%"></span></div>
@@ -1430,7 +1430,7 @@ function viewHelp(_, fromPoll = false) {
     <div class="stack">
       ${quota}
       <div class="faq">
-        <details open><summary>Créer une chanson</summary><p>Va dans «&nbsp;Créer&nbsp;», raconte en quelques mots pour qui et pour quelle occasion, choisis un style et une voix si tu veux. Vocalia écrit des paroles, tu les relis, tu peux les changer, puis la musique se crée. Une chanson prend ${minutes(songEstimate('standard'))}.</p></details>
+        <details open><summary>Créer une chanson</summary><p>Va dans «&nbsp;Créer&nbsp;», raconte en quelques mots pour qui et pour quelle occasion, choisis un style et une voix si tu veux. Vocalia écrit des paroles, tu les relis, tu peux les changer, puis la musique se crée. Une chanson courte prend ${minutes(songEstimate('courte'))}, une chanson normale ${minutes(songEstimate('standard'))}${state?.songCpu?.courte && state?.songCpu?.standard ? '' : ', plus parfois l\'attente d\'une machine de calcul quand elles sont très demandées'}.</p></details>
         <details><summary>Créer un clip vidéo</summary><p>Depuis une chanson terminée, appuie sur «&nbsp;Créer le clip vidéo&nbsp;». Choisis le style des images et le format (vertical pour WhatsApp). Un clip demande beaucoup de calcul&nbsp;: compte ${minutes(clipSeconds(est, 180))} pour une chanson de 3 minutes.</p></details>
         <details><summary>Suivre un clip en cours</summary>
           <p>Un clip se fait en trois étapes&nbsp;: les images, l'animation, puis le montage. La page du clip te dit où il en est (par exemple «&nbsp;Plan 12 sur 31&nbsp;») et à quelle heure il sera prêt.</p>
