@@ -20,7 +20,8 @@ Chaque entrée : ce qui bloque, ce qui a été tenté, ce dont Jonathan a besoin
 
 - **Constat** : le proxy de l'environnement refuse les API GitHub de Pages, d'Actions (variables, secrets) et des réglages de sécurité.
 - **Contournement** : le site est publié en poussant la branche `gh-pages` (voir README).
-- **Action de Jonathan** : activer la protection contre le push de secrets (Settings → Advanced Security → Secret Protection → Push protection) ; si le site n'apparaît pas sur https://jonathan8520.github.io/vocalia/, vérifier Settings → Pages → Source = branche `gh-pages`, dossier `/`.
+- **Mise à jour du 2026-12-06** : la lecture du repo par l'API montre `secret_scanning` et `secret_scanning_push_protection` à `enabled`. La protection contre le push de secrets est donc active ; plus rien à faire de ce côté.
+- **Action de Jonathan** (seulement en cas de problème) : si le site n'apparaît pas sur https://jonathan8520.github.io/vocalia/, vérifier Settings → Pages → Source = branche `gh-pages`, dossier `/`.
 
 ### B4. Session GPU « fantôme » comptée par Kaggle (2026-12-06)
 
