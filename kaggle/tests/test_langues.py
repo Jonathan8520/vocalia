@@ -258,6 +258,31 @@ class LyricsPrompt(unittest.TestCase):
         self.assertEqual(r["lyrics"], "[Verse]\nTon titre de gloire — pour toi\n-- la la")
 
 
+    def test_parse_indications_de_jeu(self):
+        # Réponse réelle de Ministral sur CPU (2026-12-06, description de test) : indications de jeu en tête, sur la
+        # même ligne qu'une balise inconnue, et refrain entre astérisques. Rien de tout cela ne doit être chanté.
+        raw = ("TITRE: Les Jours dorés\nMUSIQUE: ballade\nPAROLES:\n"
+               "[Tune] *(comme une mélodie de guitare douce)*\n\n[Tune] *(voix + guitare)]\n\n"
+               "[Tune] *(guitare seule, suspens)*\n\n[Tune] *(voix qui s’élève doucement)]*\n\n"
+               "[Verse 1]\nLe fil de la canne frôle l’eau claire,\nTes mains savent l’art des silences,\n\n"
+               "[Chorus]\n*Maintenant, c’est l’heure des jours dorés,*\n*T’es libre, mon ami.*\n")
+        r = lyrics.parse(raw)
+        self.assertEqual(r["lyrics"], "[Verse 1]\nLe fil de la canne frôle l’eau claire,\nTes mains savent l’art des "
+                                      "silences,\n\n[Chorus]\nMaintenant, c’est l’heure des jours dorés,\nT’es libre, mon ami.")
+        cases = {
+            "[Chorus]\nJoyeux anniversaire (bis)\nLa la la x2": "[Chorus]\nJoyeux anniversaire\nLa la la",
+            "[Chorus] Tous ensemble\n(x2)": "[Chorus]\nTous ensemble",
+            "[Intro]\n(guitare)\n\n[Verse]\n(oh oh) on chante\nViens (pour toi) danser":
+                "[Intro]\n\n[Verse]\n(oh oh) on chante\nViens (pour toi) danser",  # balise connue et chant gardés
+            "[Verse]\n_doucement_ la nuit\n…\n[Ambiance]\nla mer": "[Verse]\ndoucement la nuit\n[Ambiance]\nla mer",
+            "[Verse]\nאמא שלי (פזמון)\n(guitare)": "[Verse]\nאמא שלי (פזמון)",
+        }
+        for raw, want in cases.items():
+            self.assertEqual(lyrics.strip_directions(raw), want, raw)
+        r = lyrics.parse("TITRE: A\nMUSIQUE: b\nPAROLES:\n[Verse 1]\nאמא\nTRADUCTION:\n[Verse 1] *(voix douce)*\nMaman\n")
+        self.assertEqual(r["translation"], "[Verse 1]\nMaman")
+
+
 class FakeTranscriber:
     """Renvoie une transcription fixée selon la langue demandée (aucun modèle)."""
 

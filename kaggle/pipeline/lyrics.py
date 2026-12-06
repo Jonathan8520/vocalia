@@ -22,7 +22,7 @@ from . import styles
 from .common import find_input_dir, gpu_report, local_copy, log, peak_vram_gb, pip
 from .langs import (NAMES_FR, TRANSLITERATED, find_idea, language_of, mix_ideas, mix_of, script, spelling,
                     theme_example)
-from .lyricsmetrics import analyze, normalize_tags, verdict
+from .lyricsmetrics import TAG_FR_EN, TAG_RE, _fold, analyze, normalize_tags, verdict
 from .textnorm import text_script
 
 REPO = "mistralai/Ministral-3-8B-Instruct-2512-BF16"
@@ -197,6 +197,55 @@ def brief(p):
     return "\n".join(lines)
 
 
+# Indications de jeu que le parolier glisse parfois dans les paroles (vu le 2026-12-06, Ministral sur CPU : huit lignes
+# « [Tune] *(guitare douce)* » en tête, refrain entre astérisques) : ACE-Step les chanterait. Une parenthèse qui en
+# contient une est retirée (« (bis) », « (guitare seule) », « (voix douce) ») ; une parenthèse chantée (« (oh oh) »,
+# « (pour toi) ») reste.
+DIRECTION_RE = re.compile(
+    r"\b(?:guitares?|guitar|piano|voix|vocal\w*|instrument\w*|musique|musical\w*|m[ée]lodie|batterie|drums|"
+    r"percussions?|violons?|violoncelle|cordes|strings|basse|synth\w*|accords?|accord[ée]on|tempo|rythme|solo|reprise|"
+    r"pause|silence|fondu|fade\w*|intro\w*|outro|interlude|refrain|couplet|ch(?:œ|oe)urs?|suspens|r[ée]sonn\w*|parl[ée]e?s?|"
+    r"spoken|chuchot\w*|whisper\w*|murmur\w*|fredonn\w*|humming|cappella|crescendo|decrescendo|applaudissements|bis|"
+    r"tutti|bpm)\b|\b\d\s*x\b|\bx\s*\d\b", re.I)
+_KNOWN_TAGS = {k for k in TAG_FR_EN} | {v.lower().replace(" ", "-") for v in TAG_FR_EN.values()}
+
+
+def _tag_known(raw):
+    base = raw.partition(" - ")[0]
+    base = re.sub(r"\s*\d+\s*$", "", base)
+    return _fold(base).strip().lower().replace(" ", "-") in _KNOWN_TAGS
+
+
+def strip_directions(lyrics):
+    """Retire de paroles écrites par le parolier ce qui ne se chante pas : astérisques de mise en forme, parenthèses
+    d'indications de jeu (DIRECTION_RE), lignes sans lettre (« ] », « … »), balises inconnues restées sans vers
+    (« [Tune] »). Une balise suivie de texte sur la même ligne est séparée de ce texte. Les balises connues sans vers
+    ([Intro], [Instrumental]...) restent : ACE-Step en fait des passages instrumentaux."""
+    lines = []
+    for line in lyrics.replace("\r\n", "\n").replace("*", "").split("\n"):
+        line = re.sub(r"(?<!\w)_+|_+(?!\w)", "", line)
+        m = re.match(r"^\s*(\[[^\]\n]+\])\s*(\S.*)$", line)
+        split = bool(m) and not TAG_RE.match(line)
+        if split:
+            lines.append(m.group(1))
+            line = m.group(2)
+        if not TAG_RE.match(line):
+            line = re.sub(r"\s*[(\[][^()\[\]]*[)\]]", lambda x: "" if DIRECTION_RE.search(x.group(0)) else x.group(0), line)
+            line = re.sub(r"\s+(?:[x×]\s*\d|\d\s*[x×])\s*$", "", line.rstrip())  # « La la la x2 »
+            if (line.strip() or split) and not re.search(r"\w", line):
+                continue  # rien à chanter (ou reste vide d'une ligne « [Balise] (indication) »)
+        lines.append(line)
+    out = []
+    for i, line in enumerate(lines):
+        t = TAG_RE.match(line)
+        if t and not _tag_known(t.group(1)):
+            nxt = next((x for x in lines[i + 1:] if x.strip()), None)
+            if nxt is None or TAG_RE.match(nxt):
+                continue  # balise inconnue sans vers
+        out.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
 def parse(text):
     """Extrait titre, description musicale et paroles de la réponse du LLM (tolérant).
     Facultatif : « EXPRESSIONS: a | b » (expressions du mélange) et un bloc « TRADUCTION: » après les paroles
@@ -223,7 +272,7 @@ def parse(text):
     if expr:
         lyrics = "\n".join(l for l in lyrics.split("\n") if not re.match(r"^\W*EXPRESSIONS?\W*:", l, re.I))
         translation = "\n".join(l for l in translation.split("\n") if not re.match(r"^\W*EXPRESSIONS?\W*:", l, re.I))
-    lyrics = re.sub(r"\*\*|__", "", lyrics)
+    lyrics = strip_directions(re.sub(r"\*\*|__", "", lyrics))
     clean = lambda s: s.strip().strip("*« »\"'").strip()
     out = {
         "title": clean(title.group(1))[:80] if title else "",
@@ -234,7 +283,7 @@ def parse(text):
     expressions = [x for x in expressions if x and len(x) <= 60 and not re.fullmatch(r"(aucune?|none|-|néant)", x, re.I)]
     if expressions:
         out["expressions"] = expressions[:6]
-    translation = normalize_tags(re.sub(r"\*\*|__", "", translation)).strip()
+    translation = normalize_tags(strip_directions(re.sub(r"\*\*|__", "", translation))).strip()
     if translation:
         out["translation"] = translation[:4000]
     return out
