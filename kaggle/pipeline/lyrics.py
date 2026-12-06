@@ -6,6 +6,8 @@ sans GPU, qui démarre en quelques secondes même quand les T4 sont en file d'at
 Moteur « acestep » : le LM 1.7B intégré à ACE-Step (mode description), gardé pour la comparaison M2.
 Moteur « qwen3 » : Qwen3-8B (Apache 2.0, hébreu et yiddish dans ses langues officielles), à comparer pour
 les chansons en hébreu (Ministral n'annonce pas l'hébreu) ; seulement sur demande (banc d'essai).
+Moteur « qwen3-cpu » : le même Qwen3-8B en GGUF Q4_K_M officiel, avec llama.cpp sur CPU, sans mode réflexion, pour
+comparer l'hébreu à Ministral sur CPU dans les mêmes conditions (banc d'essai).
 Type « lyrics_bench » : plusieurs descriptions d'un coup, pour comparer les moteurs (aucune donnée réelle).
 
 Langues : request.language (langue chantée, dont l'hébreu en alphabet hébreu sans nikoud) et request.mix
@@ -38,6 +40,11 @@ GGUF_CACHE = "ministral-3-8b-gguf"
 GGUF_REPO = "mistralai/Ministral-3-8B-Instruct-2512-GGUF"
 GGUF_FILE = "Ministral-3-8B-Instruct-2512-Q4_K_M.gguf"
 GGUF_REV = "0102285ad796bd99af90f58de616092e5630e970"  # même révision que le cache (cache.py, « ministral_gguf »)
+# Qwen3-8B en GGUF officiel (Apache 2.0, accès libre), vérifié le 2026-12-06 (docs/VERIFICATIONS.md).
+QWEN_GGUF_CACHE = "qwen3-8b-gguf"
+QWEN_GGUF_REPO = "Qwen/Qwen3-8B-GGUF"
+QWEN_GGUF_FILE = "Qwen3-8B-Q4_K_M.gguf"
+QWEN_GGUF_REV = "7c41481f57cb95916b40956ab2f0b139b296d974"
 
 LANGS = {k: NAMES_FR[k] for k in ("fr", "en", "es", "it", "de", "pt", "he")}  # langues chantées
 VOICE_FR = {"femme": "une chanteuse", "homme": "un chanteur", "duo": "un duo homme et femme"}
@@ -288,6 +295,7 @@ def parse(text, keep=()):
     (chanson en hébreu) ; clés « expressions » et « translation », absentes si vides. keep : phrases demandées, jamais
     retirées par strip_directions (les expressions annoncées non plus)."""
     text = text.replace("\r\n", "\n").strip()
+    text = re.sub(r"^\s*<think>.*?</think>\s*", "", text, flags=re.S)  # réflexion de Qwen3, si elle s'invite
     text = re.sub(r"^```[a-z]*\n|\n```$", "", text)
     # Markdown en tête de ligne (« **TITRE:** … », « ## PAROLES ») : retiré avant tout, sinon la ligne d'en-tête
     # n'est pas reconnue et finit chantée (vu le 2026-12-06 : réponse sans « PAROLES: », en gras, avec « --- »).
@@ -409,10 +417,11 @@ class MinistralCpu(Ministral):
     """Ministral 3 8B quantifié (GGUF) avec llama.cpp, sur CPU. Mêmes consignes et même format que la version GPU ;
     la vitesse est mesurée à part pour la lecture du contexte et pour l'écriture (premier jeton reçu en flux)."""
     name = "ministral-3-8b-cpu"
+    gguf = (GGUF_CACHE, GGUF_REPO, GGUF_FILE, GGUF_REV)  # cache Kaggle, dépôt, fichier, révision
 
     def __init__(self, gguf=None, threads=None):
         pip(LLAMA_CPP, "--extra-index-url", LLAMA_CPP_INDEX, "--only-binary", "llama-cpp-python")
-        self.path, self.source = self.weights(gguf or GGUF_FILE)
+        self.path, self.source = self.weights(gguf or self.gguf[2])
         self.load(int(threads or os.environ.get("VOCALIA_CPU_THREADS") or os.cpu_count() or 4))
 
     def load(self, threads):
@@ -421,7 +430,7 @@ class MinistralCpu(Ministral):
         t = time.time()
         self.llm = Llama(model_path=self.path, n_ctx=8192, n_threads=threads, n_batch=512, verbose=False)
         self.load_s = round(time.time() - t, 1)
-        log(f"Ministral GGUF : {os.path.basename(self.path)}, {threads} fils, chargé en {self.load_s} s")
+        log(f"GGUF : {os.path.basename(self.path)}, {threads} fils, chargé en {self.load_s} s")
 
     def probe_threads(self, options=(2, 4)):
         """Banc : vitesse de lecture et d'écriture selon le nombre de fils (2 cœurs physiques sur Kaggle ?) ; garde
@@ -437,25 +446,29 @@ class MinistralCpu(Ministral):
             self.load(best["threads"])
         return out
 
-    @staticmethod
-    def weights(fname):
-        d = find_input_dir(GGUF_CACHE)
+    @classmethod
+    def weights(cls, fname):
+        cache, repo, _, rev = cls.gguf
+        d = find_input_dir(cache)
         if d and os.path.isfile(os.path.join(d, fname)):
             return os.path.join(d, fname), "cache"
         from huggingface_hub import hf_hub_download
-        return hf_hub_download(GGUF_REPO, fname, revision=GGUF_REV, local_dir="/tmp/vocalia/" + GGUF_CACHE), \
-            "huggingface"
+        return hf_hub_download(repo, fname, revision=rev, local_dir="/tmp/vocalia/" + cache), "huggingface"
+
+    def stream(self, system, user, temperature, max_new_tokens, seed):
+        """Morceaux de texte écrits par le modèle, au fil de l'eau (modèle de dialogue du GGUF)."""
+        msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        for ch in self.llm.create_chat_completion(messages=msgs, temperature=temperature, top_p=0.95,
+                                                   max_tokens=max_new_tokens, stream=True, seed=seed):
+            yield ch["choices"][0].get("delta", {}).get("content")
 
     def generate(self, system, user, temperature=0.8, max_new_tokens=900):
-        msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         t0 = time.time()
         first, parts, n = None, [], 0
         # Graine tirée à chaque appel : sans elle, llama-cpp-python part de la même graine dans chaque session (une
         # demande par session Kaggle), donc deux demandes identiques ou « Réessayer » donneraient les mêmes paroles.
         seed = int.from_bytes(os.urandom(4), "little")
-        for ch in self.llm.create_chat_completion(messages=msgs, temperature=temperature, top_p=0.95,
-                                                   max_tokens=max_new_tokens, stream=True, seed=seed):
-            delta = ch["choices"][0].get("delta", {}).get("content")
+        for delta in self.stream(system, user, temperature, max_new_tokens, seed):
             if delta:
                 if first is None:
                     first = time.time()
@@ -468,6 +481,28 @@ class MinistralCpu(Ministral):
         return "".join(parts), {"tokens": n, "seconds": round(end - t0, 1), "prompt_s": round(first - t0, 1),
                                 "prompt_tokens_approx": prompt_tokens, "tokens_per_s": round(max(n - 1, 0) / gen_s, 2),
                                 "threads": self.threads}
+
+
+class Qwen3Cpu(MinistralCpu):
+    """Qwen3-8B en GGUF Q4_K_M (officiel, Apache 2.0) avec llama.cpp sur CPU, sans mode réflexion : candidat pour les
+    chansons entièrement en hébreu, comparé à Ministral sur CPU dans les mêmes conditions. Le modèle de dialogue du
+    GGUF active la réflexion par défaut (pas d'enable_thinking dans llama-cpp-python) : l'invite ChatML est donc
+    écrite ici, avec le bloc de réflexion vide que produit enable_thinking=False dans le modèle officiel. Réglages
+    recommandés par Qwen sans réflexion : top_p 0,8, top_k 20."""
+    name = "qwen3-8b-cpu"
+    gguf = (QWEN_GGUF_CACHE, QWEN_GGUF_REPO, QWEN_GGUF_FILE, QWEN_GGUF_REV)
+    STOP = ["<|im_end|>", "<|endoftext|>"]
+
+    @staticmethod
+    def prompt(system, user):
+        return (f"<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n"
+                "<|im_start|>assistant\n<think>\n\n</think>\n\n")
+
+    def stream(self, system, user, temperature, max_new_tokens, seed):
+        for ch in self.llm.create_completion(prompt=self.prompt(system, user), temperature=temperature, top_p=0.8,
+                                             top_k=20, max_tokens=max_new_tokens, stream=True, seed=seed,
+                                             stop=self.STOP):
+            yield ch["choices"][0].get("text")
 
 
 class AceStepLM:
@@ -499,7 +534,8 @@ class AceStepLM:
 
 
 def _engine(name):
-    return {"acestep": AceStepLM, "qwen3": Qwen3, "ministral-cpu": MinistralCpu}.get(name, Ministral)()
+    return {"acestep": AceStepLM, "qwen3": Qwen3, "ministral-cpu": MinistralCpu,
+            "qwen3-cpu": Qwen3Cpu}.get(name, Ministral)()
 
 
 def write_checked(engine, p, tries=3):

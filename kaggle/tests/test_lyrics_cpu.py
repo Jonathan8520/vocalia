@@ -16,6 +16,7 @@ from pipeline import lyrics  # noqa: E402
 
 LOADS = []
 SEEDS = []
+PROMPTS = []
 
 
 class FakeLlama:
@@ -37,6 +38,14 @@ class FakeLlama:
         for w in words:
             yield {"choices": [{"delta": {"content": w}}]}
         yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
+
+    def create_completion(self, prompt, temperature, top_p, top_k, max_tokens, stream, seed, stop):
+        assert stream
+        PROMPTS.append({"prompt": prompt, "top_p": top_p, "top_k": top_k, "stop": stop, "max_tokens": max_tokens})
+        SEEDS.append(seed)
+        for w in ["TITRE:", " שיר", "\n", "PAROLES:\n", "[Verse 1]"]:
+            yield {"choices": [{"text": w, "finish_reason": None}]}
+        yield {"choices": [{"text": "", "finish_reason": "stop"}]}
 
 
 class MinistralCpuTest(unittest.TestCase):
@@ -94,6 +103,43 @@ class MinistralCpuTest(unittest.TestCase):
         with mock.patch.object(lyrics, "MinistralCpu", return_value="cpu") as m:
             self.assertEqual(lyrics._engine("ministral-cpu"), "cpu")
         m.assert_called_once_with()
+        with mock.patch.object(lyrics, "Qwen3Cpu", return_value="qwen") as m:
+            self.assertEqual(lyrics._engine("qwen3-cpu"), "qwen")
+        m.assert_called_once_with()
+
+    def test_qwen3_cpu_sans_reflexion(self):
+        PROMPTS.clear()
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, lyrics.QWEN_GGUF_FILE), "wb").close()
+            with mock.patch.object(lyrics, "find_input_dir", return_value=d) as f:
+                e = lyrics.Qwen3Cpu(threads=4)
+            f.assert_called_with(lyrics.QWEN_GGUF_CACHE)
+            self.assertEqual((e.source, e.path), ("cache", os.path.join(d, lyrics.QWEN_GGUF_FILE)))
+        text, st = e.generate("Tu es parolier.", "Une chanson", 0.8, 1800)
+        self.assertEqual(text, "TITRE: שיר\nPAROLES:\n[Verse 1]")
+        self.assertEqual(st["tokens"], 5)
+        p = PROMPTS[-1]
+        self.assertEqual(p["prompt"], "<|im_start|>system\nTu es parolier.<|im_end|>\n<|im_start|>user\nUne chanson"
+                                      "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
+        self.assertEqual((p["top_p"], p["top_k"], p["stop"], p["max_tokens"]),
+                         (0.8, 20, ["<|im_end|>", "<|endoftext|>"], 1800))
+        self.assertEqual(e.name, "qwen3-8b-cpu")
+        self.assertIsInstance(e, lyrics.MinistralCpu)  # même banc (fils), mêmes consignes
+
+    def test_qwen3_cpu_telechargement(self):
+        hub = types.SimpleNamespace(hf_hub_download=mock.Mock(return_value="/tmp/q/m.gguf"))
+        with mock.patch.object(lyrics, "find_input_dir", return_value=None), \
+                mock.patch.dict(sys.modules, {"huggingface_hub": hub}):
+            e = lyrics.Qwen3Cpu(threads=2)
+        hub.hf_hub_download.assert_called_once_with(lyrics.QWEN_GGUF_REPO, lyrics.QWEN_GGUF_FILE,
+                                                    revision=lyrics.QWEN_GGUF_REV,
+                                                    local_dir="/tmp/vocalia/" + lyrics.QWEN_GGUF_CACHE)
+        self.assertEqual(e.source, "huggingface")
+
+    def test_reflexion_retiree_des_paroles(self):
+        r = lyrics.parse("<think>\nJe réfléchis.\n</think>\n\nTITRE: Le jardin\nPAROLES:\n[Verse 1]\nUn vers ici")
+        self.assertEqual(r["title"], "Le jardin")
+        self.assertNotIn("réfléchis", r["lyrics"])
 
 
 if __name__ == "__main__":
