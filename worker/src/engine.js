@@ -27,10 +27,11 @@ export const DEFAULT_ESTIMATES = {
   'lyrics:cpu:he': 690,
   'song:courte': 480,
   'song:standard': 840, // 3 min, 2 candidates en lots successifs sur T4 (11 à 13 min attendues, à affiner par la mesure)
-  // Chansons sur CPU (SONG_CPU, D21) : session Kaggle sans GPU, démarrage immédiat (banc vocalia-dev-chanson-cpu :
-  // 43 min pour 2 candidates d'une minute ; ~27 min avec une candidate à la fois, la seconde seulement si besoin).
+  // Chansons sur CPU (SONG_CPU, D21) : session Kaggle sans GPU, démarrage immédiat, une candidate à la fois (la
+  // seconde seulement si besoin). Courte : 28 min 47 s du clic à la chanson (1 770 s appris). Standard : 3 657 s de
+  // session (banc vocalia-dev-chanson-cpu v4, une candidate), plus le démarrage et la récupération.
   'song:courte:cpu': 1800,
-  'song:standard:cpu': 4800,
+  'song:standard:cpu': 3800,
   // Clip, formule de départ (gardée jusqu'à deux clips mesurés) : temps fixe + temps par minute de chanson
   // (3 min -> 4 h). clip:base sert aussi de temps fixe au modèle mesuré (meta.timings_model.fixe_s).
   'clip:base': 1200,
@@ -101,7 +102,8 @@ const JOB_PURGE_EVERY_MS = 864e5;
 // Chanson sur CPU qui refait une candidate : durée totale / celle d'une candidate réussie du premier coup, soit
 // (F + 2C) / (F + C), F le temps fixe et C le temps d'une candidate, qui croît avec la durée de la musique.
 // 1 min : ~8 min fixes + ~18 min par candidate (banc vocalia-dev-chanson-cpu), ~45 contre ~27 min.
-// 3 min : ~5 à 8 min fixes + ~53 min par candidate (RESULTS, « Chanson standard sur CPU »), ~1 h 50 contre ~60 min.
+// 3 min : ~5 min fixes + ~51 min par candidate (banc vocalia-dev-chanson-cpu v4 : 3 657 s pour une candidate,
+// ~6 700 s attendues pour deux, soit 1,84).
 const CPU_SONG_SECOND = { courte: 1.6, standard: 1.85 };
 const cpuSongSecond = (j) => CPU_SONG_SECOND[j.variant] || CPU_SONG_SECOND.standard;
 // Marge avant de supposer une seconde candidate : l'estimation apprise est une moyenne, et une chanson réussie du

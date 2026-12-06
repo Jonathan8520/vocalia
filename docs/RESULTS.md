@@ -244,6 +244,11 @@ Même moteur que ci-dessus (Ministral 3 8B GGUF Q4_K_M, 4 fils), descriptions de
   - **Branchée en production** pour les chansons entièrement en hébreu : prénoms transcrits et non traduits (consigne ajoutée), balises remises telles que dans la source, second essai un peu plus libre si la forme ne colle pas. La traduction d'origine reste en secours : `meta.translation_kind` dit laquelle est montrée, le Worker la garde (`translationKind`) et le site ne dit « approximative » que pour celle d'origine (et pour les chansons d'avant D22).
 - **Conséquence** (D22) : les chansons entièrement en hébreu sont écrites par Gemma 4 sur CPU (`LYRICS_CPU_HE_ENGINE = "gemma4-cpu"`), avec la garde d'écriture. Le reste garde Ministral.
 - **Sessions CPU simultanées** : 5 en même temps sans refus (2026-12-06 à 12:05 UTC : un cache, quatre bancs). La limite de Kaggle est au moins de 5.
+- **Première vraie demande en hébreu depuis le site** (2026-12-06, 13:08 UTC, description de test « anniversaire de Noa, 7 ans, chats et mer », chanson courte, Worker au commit `9f8241a`) : **paroles prêtes en 12 min du clic** (13:08 → 13:20), sans attente de machine.
+  - Session : 306 s. Chargement de Gemma 57 s, écriture 171 s (404 jetons, 4,4 jetons/s, acceptée du premier coup), traduction littérale 74 s (acceptée du premier coup, 20 lignes sur 20).
+  - Garde d'écriture : masques en 3,9 s, aucun mot dans une autre écriture. Contrôles réussis (16 vers, 10,1 syllabes en moyenne, refrain régulier, 100 % d'hébreu).
+  - Hébreu correct dans l'ensemble, avec une faute d'accord (« חתול … תשכב » : le chat, masculin, avec un verbe au féminin) : **la traduction littérale marque justement ce vers « (?) »**. Elle traduit « נועה שלנו » par « Noa notre » (maladroit, mais fidèle). Prénom bien transcrit (Noa).
+  - Estimation du site : 690 s (11 min 30) ; mesuré 12 min.
 
 ## Chanson sur CPU : ACE-Step en float32 (2026-12-06, D21)
 
@@ -283,10 +288,26 @@ Notebook `vocalia-dev-chanson-cpu` (v1), **sans GPU**, chanson courte (60 s), pa
   - LM, phase 1 : 89 s. LM, phase 2 : **1 694 s pour 900 codes** (1,88 s par code, comme pour 1 min : la phase 2 est proportionnelle à la durée).
   - Diffusion : encore en cours après 573 s quand ACE-Step l'a arrêtée (« Music generation timed out after 600 seconds »). Ce délai (`ACESTEP_GENERATION_TIMEOUT`, 600 s par défaut) est prévu pour repérer un GPU bloqué. Pour une chanson courte, la diffusion prend 184 à 215 s.
   - **Correctif** : délai porté à 3 h sur CPU (`song.cpu_setup`, `CPU_GENERATION_TIMEOUT_S`). Sur CPU, le délai de la session Kaggle sert de garde-fou. Banc relancé (v4, 12:17 UTC).
-  - **Attendu** : ~60 min pour une candidate (LM ~30 min, diffusion ~10 min, VAE ~8 min, contrôles ~5 min, fixes ~5 min), ~1 h 50 avec une seconde candidate. Sur T4 : ~14 min, plus 0 à 5 h d'attente de machine (B5).
+  - **v4 réussie** (12:17 → 13:17 UTC) : **3 657 s (61 min) de session**, une seule candidate, réussie du premier coup : **rappel Whisper 0,88**.
+    - Installation 32 s, poids 48 s, chargement 128 s.
+    - Musique 2 623 s : LM phase 2 1 325 s (900 codes, 1,47 s par code), diffusion et VAE 1 188 s, dont VAE 544 s.
+    - Contrôles 444 s, paroles synchronisées 350 s, MP3 30 s. Pic de mémoire vive : 25,7 Gio.
+    - Avec une seconde candidate : ~6 700 s attendues (musique et contrôles refaits), soit 1,84 fois une candidate, ce que le Worker prévoit déjà (1,85).
+  - **Comparaison** : sur T4, ~14 min de calcul, mais des attentes de machine de 3 h 05, 4 h 55, plus de 4 h 30 et plus de 7 h mesurées ce week-end (B5). **Décision : chansons standard sur CPU aussi** (D21, `SONG_CPU = "courte,standard"`), environ 65 min du clic à la chanson quand la première candidate passe.
 - **Chanson courte sans la phase 2 du LM** (banc `vocalia-dev-chanson-cpu-nolm`, `thinking=False`, 2 candidates gardées pour comparer) : 475 à 498 s par candidate au lieu de ~1 000. ACE-Step garde la phase 1 (métadonnées, 65 à 74 s) mais pas les codes audio ; diffusion 203 à 215 s, VAE 178 à 180 s.
   - **Qualité moindre** : rappel Whisper 0,37 (réussie de justesse, seuil 0,35) et 0,29 (refusée), contre 0,42 à 0,94 avec la phase 2. Paroles synchronisées : confiance 0,82 contre 0,93 à 0,97.
   - **Non retenu** : le temps gagné serait perdu en secondes candidates, et le chant est moins intelligible. Pic de mémoire vive : 25,5 Gio.
+- **LM d'ACE-Step quantifié en int8 sur CPU** (`torch.ao.quantization.quantize_dynamic` sur ses 197 couches linéaires, 40 s ; option de banc `lm_quant`) : phase 2 environ 2,3 fois plus rapide (186 à 219 s par minute de musique au lieu de 434 à 438 s).
+  - Premier banc (2 candidates) : rappel Whisper 0,20 et 0,30, refusées toutes les deux.
+  - **Banc apparié** (`vocalia-dev-chanson-cpu-q8` v2 contre `vocalia-dev-chanson-cpu-f32` v1, mêmes paroles, mêmes réglages, mêmes graines 20261206 à 20261208, chanson courte) :
+
+| Graine | float32 : rappel | int8 : rappel |
+|---|---|---|
+| 20261206 | 0,80 (réussie) | 0,11 (refusée) |
+| 20261207 | 1,00 (réussie) | 0,33 (refusée) |
+| 20261208 | 0,61 (réussie) | 0,29 (refusée) |
+
+  - **Écarté** : 0 réussite sur 5 en int8 contre 3 sur 3 en float32. Le temps gagné (~4 min par candidate) serait perdu en secondes candidates, et le chant n'est plus intelligible. En float32, une candidate d'une minute prend ici 850 à 865 s (14 min).
 
 ## Caches de poids (sessions sans GPU, hors quota GPU)
 
@@ -342,7 +363,7 @@ But : savoir si une partie du travail peut éviter la file d'attente des T4 (B5)
   - M2 : Ministral reste le parolier. Le LM d'ACE-Step est écarté (D19, 1 proposition sur 6 passe les contrôles). Depuis D20, les paroles sont écrites sur CPU (GGUF Q4_K_M, llama.cpp ; 5 sur 6 au banc) sans attendre de T4. Mélange de langues sur CPU : 3 bons sur 4, le défaut restant (vers en anglais) est maintenant refusé. Hébreu complet sur CPU : 4 sur 6 après correction du compte des syllabes, mais hébreu faible à la lecture ; le banc Qwen3 sur GPU, pour comparer, attend une T4.
   - M4 : le pipeline de clip est écrit et testé sur CPU (420 tests du pipeline, quatre revues adversariales). Le premier clip de 30 s attend une T4 depuis 06:04 UTC (plus de 7 h à 13:08). Il tourne sur la version fc10ba3, sans les correctifs 2a5d0d6 à 272b694, qui portent sur des cas rares.
   - M8 : historique git vérifié, README mis à jour.
-- **Chansons courtes sur CPU (D21)** : en production (`SONG_CPU = "courte"`). Première chanson de test tuée faute de mémoire vive, corrigé (ACE-Step libéré avant les paroles synchronisées). Second essai : **28 min 47 s du clic à « prête »**, sans attente de machine, rappel Whisper 0,94. Le banc de 3 min sur CPU est en cours.
+- **Chansons sur CPU (D21)** : courtes en production depuis le matin ; **standard aussi depuis 13:30 UTC** (`SONG_CPU = "courte,standard"`), après la mesure de 3 min sur CPU (61 min de session, rappel 0,88). LM d'ACE-Step en int8 écarté (0 réussite sur 5). Première chanson de test tuée faute de mémoire vive, corrigé (ACE-Step libéré avant les paroles synchronisées). Second essai : **28 min 47 s du clic à « prête »**, sans attente de machine, rappel Whisper 0,94.
 - **Hébreu complet (D22)** : Gemma 4 26B-A4B sur CPU remplace Ministral pour les chansons entièrement en hébreu : meilleur texte 9 fois sur 9 au jury à l'aveugle, notes ~5,6 sur 10 contre ~2,1, et 4,7 jetons/s. Ses mots dans une autre écriture (arabe, coréen, thaï) sont empêchés par une garde d'écriture pendant la génération, et refusés par les contrôles. La traduction française montrée est désormais une traduction littérale faite après coup (meilleure 20 fois sur 20 au jury à l'aveugle).
 - **Déployé à 13:05 UTC** (Worker et site, commit 9f8241a, après deux revues adversariales) : D22 et la traduction littérale en production. Première vraie demande en hébreu lancée depuis le site à 13:08 UTC (description de test, chanson courte).
 - **Prononciation du ח** : le banc `pron_bench` a tranché pour la graphie chantée « kh » (D18) ; « r », la valeur provisoire, était la pire. Écoute de Jonathan facultative.
@@ -356,11 +377,11 @@ But : savoir si une partie du travail peut éviter la file d'attente des T4 (B5)
 - **Problèmes ouverts** :
   - attentes de 3 h à près de 5 h avant qu'une T4 démarre (B5) ; atténuées pour les paroles et les chansons courtes, désormais sur CPU (D20, D21) ;
   - session fantôme (B4) ;
-  - chanson standard de 3 min pas encore mesurée de bout en bout (sa musique attend une T4 depuis 08:36 UTC, plus de 4 h 30 à 13:08 ; le banc de 3 min sur CPU tourne en parallèle).
+  - chanson standard de test du site : sa musique attend une T4 depuis 08:36 UTC (plus de 4 h 30 à 13:08) ; les suivantes passent sur CPU.
 - **Prochaine étape** :
   1. analyser le clip M4 (contrôles, planches de vignettes, temps) ;
-  2. chanson de 3 min sur CPU : la passer sur CPU si elle y prend nettement moins que les attentes de T4 ;
+  2. première vraie chanson standard sur CPU depuis le site (temps du clic à la chanson) ;
   3. tester un clip depuis le site, puis ouvrir les clips ;
   4. M5 (clip de 3 min) ;
-  5. hébreu : première vraie demande avec Gemma 4 (temps, contrôles, traduction littérale) ;
+  5. hébreu : faire chanter la demande de test (musique sur CPU, prononciation) ;
   6. surveiller la qualité des paroles sur CPU sur les premières vraies demandes.

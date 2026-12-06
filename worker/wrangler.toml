@@ -45,15 +45,17 @@ WEIGHTS_LYRICS_CPU = "vocalia-poids-paroles-gguf"
 # WEIGHTS_LYRICS_CPU_HE. Vide : Ministral, comme les autres langues (et comme le français avec quelques mots d'hébreu).
 LYRICS_CPU_HE_ENGINE = "gemma4-cpu"
 WEIGHTS_LYRICS_CPU_HE = "vocalia-poids-paroles-gemma4"
-MAX_RUNNING_CPU = "2"
+MAX_RUNNING_CPU = "3"
 # Musique sur CPU (D21) : durées envoyées sur une session Kaggle sans GPU (« courte », « standard », séparées par des
 # virgules), qui démarre sans attendre une T4 mais calcule plus lentement. Vide : toutes les chansons sur GPU.
-# Mesuré le 2026-12-06 : chanson courte en 43 min sur CPU (2 candidates), ~27 min attendues avec une candidate à la
-# fois (la seconde seulement si la première échoue aux contrôles), contre 8 min sur T4 mais 3 à 5 h d'attente de
-# machine mesurées ce week-end (B5).
-SONG_CPU = "courte"
+# Mesuré le 2026-12-06 : chanson courte en ~29 min du clic à la chanson sur CPU (une candidate à la fois, la seconde
+# seulement si la première échoue aux contrôles), chanson standard en 61 min de session (une candidate, rappel 0,88),
+# contre 8 et ~14 min sur T4 mais 3 h à plus de 7 h d'attente de machine mesurées ce week-end (B5). Revenir aux
+# chansons standard sur GPU : "courte".
+SONG_CPU = "courte,standard"
 # Facultatif : MAX_RUNNING_SONG_CPU, chansons sur CPU en même temps (défaut : MAX_RUNNING_CPU − 1, une place CPU
-# toujours gardée pour les paroles).
+# toujours gardée pour les paroles). MAX_RUNNING_CPU = 3 : deux chansons d'une heure à la fois, plus les paroles
+# (Kaggle a accepté 5 sessions CPU simultanées ; pas de quota d'heures CPU).
 # Clip en deux notebooks (CLIP_PHASES = "2") : phase 1 « images » (WEIGHTS_CLIP1), puis phase 2 « animation »
 # (WEIGHTS_CLIP2 + sortie de la phase 1). CLIP_PHASES = "1" : un seul notebook qui enchaîne tout (WEIGHTS_CLIP).
 # Une liste de phase vide retombe sur WEIGHTS_CLIP. vocalia-poids-clip-outils (Whisper, beat_this, RIFE) reste à créer.
