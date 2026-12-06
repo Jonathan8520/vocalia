@@ -196,7 +196,8 @@ class Server:
             args.append("--cpu")
         else:
             args += ["--cuda-device", str(self.gpu)]
-        self.proc = subprocess.Popen(args, cwd=ROOT, stdout=open(self.logpath, "w"), stderr=subprocess.STDOUT)
+        # journal ouvert en ajout : après un redémarrage (Clip.revive), la trace du plantage reste en tête
+        self.proc = subprocess.Popen(args, cwd=ROOT, stdout=open(self.logpath, "a"), stderr=subprocess.STDOUT)
         return self
 
     def tail(self, n=40):

@@ -1854,10 +1854,11 @@ def choose_refs(shot, bible):
     return refs[:MAX_REFS]
 
 
-def keyframe_prompt(shot, bible, style, fmt):
-    """Prompt FLUX d'une image clé et identifiants de ses références (dans l'ordre : « image 1 » = la première)."""
+def keyframe_prompt(shot, bible, style, fmt, avail=None):
+    """Prompt FLUX d'une image clé et identifiants de ses références (dans l'ordre : « image 1 » = la première).
+    `avail` : fiches réussies seulement (fiche abandonnée en E5 : retirée avant la numérotation des images)."""
     st = STYLES.get(style, STYLES[DEFAULT_STYLE])
-    refs = choose_refs(shot, bible)
+    refs = [r for r in choose_refs(shot, bible) if avail is None or r in avail]
     pos = {r: i + 1 for i, r in enumerate(refs)}
     chars = {c["id"]: c for c in bible.get("characters", [])}
     places = {p["id"]: p for p in bible.get("places", [])}

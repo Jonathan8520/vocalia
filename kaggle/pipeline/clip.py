@@ -311,11 +311,12 @@ def fetch_audio(p, dst_dir, deps=None):
     return wav, original, song
 
 
-def cpu_interpolate(frames, dst, expected=None, workdir=None, scd=False):
+def cpu_interpolate(frames, dst, expected=None, workdir=None, scd=False, presorted=False):
     """Repli sans RIFE ni FILM (5.7) : n images à 16 i/s -> exactement 2n - 1 images à 32 i/s avec minterpolate
     (images d'origine aux indices pairs), MP4 comme montage.encode_frames. scd : détection des changements de scène
-    (une coupe dans le plan est gardée nette au lieu d'un fondu des deux scènes, 2.8 point 2). -> probe_video(dst)."""
-    files = montage.frame_files(frames)
+    (une coupe dans le plan est gardée nette au lieu d'un fondu des deux scènes, 2.8 point 2). presorted : images déjà
+    dans l'ordre, numérotation à trous permise (une sur deux d'un plan RIFE : 00001, 00003...). -> probe_video(dst)."""
+    files = list(frames) if presorted else montage.frame_files(frames)
     want = 2 * len(files) - 1
     if not files or (expected is not None and want != int(expected)):
         raise RuntimeError(f"{len(files)} images à interpoler pour {expected} attendues")
@@ -1245,6 +1246,38 @@ class Clip:
             self.warn(f"planche des images clés impossible ({type(e).__name__})")
             return None
 
+    def renumber_keys(self, shots_todo):
+        """Fiche abandonnée en E5 : make_key ne donne à FLUX que les fiches réussies, les suivantes remontent d'un
+        rang. Les prompts des plans concernés (image clé, secours) sont recalculés sans elle et réencodés (petit 2e
+        lot Qwen), pour que « image N » désigne bien la N-ième image donnée. {} si aucune fiche ne manque ; erreur
+        d'encodage : prompts d'origine gardés."""
+        sb = self.sb
+        bible, style, fmt = sb.get("bible") or {}, sb.get("visual_style"), sb.get("format")
+        avail = {r["id"] for r in sb.get("refs") or [] if self.ref_ok(r["id"])}
+        texts = {}
+        for sh in shots_todo:
+            n = sh["n"]
+            if any(x not in avail for x in sh.get("refs") or []):
+                src = {"n": n, "chars": sh.get("chars") or [], "place": sh.get("place"), "size": sh.get("size"),
+                       "image": (sh.get("text") or {}).get("image") or ""}
+                texts[f"k{n:03d}"] = storyboard.keyframe_prompt(src, bible, style, fmt, avail)[0]
+            if any(x not in avail for x in sh["backup"].get("refs") or []):
+                fb = storyboard.fallback_shot({"n": n, "place": sh.get("place")}, bible)
+                texts[f"b{n:03d}"] = storyboard.keyframe_prompt(fb, bible, style, fmt, avail)[0]
+        if not texts or self.stop_reason:
+            return {}
+        s = (self.live_servers() or self.servers)[0]
+        s.free()  # FLUX déchargé avant Qwen3-4B
+        try:
+            conds = self.encode_texts(s, "flux2", texts)
+        except comfy.ComfyError as e:
+            self.warn(f"prompts sans les fiches abandonnées non encodés ({str(e)[:120]})")
+            return {}
+        finally:
+            s.free()
+        log(f"Fiche(s) abandonnée(s) : {len(texts)} prompt(s) d'image clé renumérotés")
+        return conds
+
     def make_images(self):
         """E4 + E5 : un seul lot de textes FLUX (fiches, images clés, secours), fiches (corps et lieux, puis visages)
         puis images clés sur les deux serveurs."""
@@ -1264,6 +1297,7 @@ class Clip:
             for group in ([r for r in refs_todo if r["kind"] != "character_face"],
                           [r for r in refs_todo if r["kind"] == "character_face"]):
                 self.parallel(group, lambda s, r: self.make_ref(s, r, conds))
+            conds.update(self.renumber_keys(shots_todo))
             self.parallel(shots_todo, lambda s, sh: self.make_key(s, sh, conds, len(shots_todo)))
         if self.keys_skipped:
             self.warn(f"échéance proche : {self.keys_skipped} image(s) clé(s) non faites (plaque du lieu ou plan voisin "
@@ -1297,10 +1331,13 @@ class Clip:
         return POST_PER_MIN_S * self.D / 60.0 * v + 60.0
 
     def rate(self):
-        """Rythme mesuré du pipeline (s entre deux plans terminés)."""
-        t = self.done_times[-9:]
-        if len(t) >= 3:
-            return max(1.0, statistics.median(b - a for a, b in zip(t, t[1:])))
+        """Rythme mesuré du pipeline (s entre deux plans terminés). Écarts pris tous les k plans, divisés par k
+        (k = serveurs vivants) : deux serveurs indépendants en phase finissent leurs plans par paires (T, T+57 s,
+        T+823 s…), et la médiane des écarts voisins vaudrait 57 s un plan sur deux."""
+        k = max(1, len(self.live_servers()))
+        t = self.done_times[-(8 + k):]
+        if len(t) >= k + 2:
+            return max(1.0, statistics.median((b - a) / k for a, b in zip(t, t[k:])))
         lat = self.state.get("latency") or []
         return max(1.0, statistics.median(lat[-8:]) / max(1, len(self.live_servers()))) if lat else self.shot_rate()
 
@@ -1403,6 +1440,8 @@ class Clip:
                     self.pending.popleft()
                 if self.pending:
                     if not self.deadline.can_start(self.start_estimate()):
+                        if self.tail_reuse():
+                            continue  # plans restants repris d'un voisin : montage dans cette session
                         self.stop_reason = "echeance"
                         log(f"Échéance interne : arrêt propre ({self.deadline.left() / 60:.0f} min avant l'arrêt)")
                         return None
@@ -1412,6 +1451,23 @@ class Clip:
                 if not self.inflight:
                     return None
             time.sleep(0.05)
+
+    def tail_reuse(self):
+        """Échéance (4.7) en fin d'animation : les plans en file, pas encore lancés (souvent le plan culminant, que
+        maybe_degrade ne convertit jamais, ou la reprise d'un essai raté), reprennent un plan voisin comme dans
+        resolve_failed, pour monter le clip dans cette session au lieu d'une sortie partielle. Seulement s'il reste
+        le temps du montage et si les plans en repli restent sous FALLBACK_MAX même si les plans en cours y finissent
+        tous (sinon ClipError plus tard, alors qu'une sortie partielle se reprend). Vrai si tous sont repris."""
+        ns = sorted({it["n"] for it in self.pending if not self.skip(it["n"])})
+        total = len(self.live()) + sum(1 for n in self.state["fallback"] if self.shot(n).get("dropped"))
+        if not ns or self.deadline.left() < self.post_estimate() or \
+                len(set(self.state["fallback"]) | set(ns) | set(self.inflight)) > FALLBACK_MAX * max(1, total):
+            return False
+        for n in ns:
+            if not (self.reassign(n, max_share=REUSE_SHARE_LONG) or self.reassign(n, caps=False)):
+                return False
+            self.warn(f"échéance : plan {n} pas lancé, créneaux repris d'un plan voisin")
+        return True
 
     def requeue(self, item):
         """Remet un plan en tête de file sans compter d'essai (bascule d'ordonnancement)."""
@@ -1624,7 +1680,8 @@ class Clip:
             else:
                 cpu_interpolate(frames, mp4, expected, self.tmp)
             q = clip_qa.check_shot(mp4, expected, fps=FPS, camera=item["camera"], interp=INTERP)
-            src = frames[::INTERP] if item["rife"] else frames
+            # Images d'origine dans l'ordre des numéros ComfyUI (une sur deux après RIFE : numérotation à trous)
+            src = montage.frame_files(frames)[::INTERP if item["rife"] else 1]
             if not q["pass"] and not q["problems"] and q.get("cut_inside") and \
                     "minterpolate" not in (self.probe.get("missing") or []) and \
                     (len(src) - 1) * INTERP + 1 == expected:
@@ -1633,9 +1690,10 @@ class Clip:
                 log(f"Plan {item['n']} : coupe dans le plan, réinterpolation sur CPU avec détection de scène")
                 with contextlib.suppress(OSError):
                     os.remove(mp4)
-                item = dict(item, mode="reinterp", rife=None)
+                # base_mode : mode de l'essai Wan d'origine, pour la décision (un secours coupé reste un secours)
+                item = dict(item, mode="reinterp", rife=None, base_mode=item.get("base_mode", item["mode"]))
                 mp4 = os.path.join(self.tmp, "plans", f"{item['tag']}_r.mp4")
-                cpu_interpolate(src, mp4, expected, self.tmp, scd=True)
+                cpu_interpolate(src, mp4, expected, self.tmp, scd=True, presorted=True)
                 q = clip_qa.check_shot(mp4, expected, fps=FPS, camera=item["camera"], interp=INTERP)
                 rest = [x for x in q["suspect"] if not x.startswith("coupe dans le plan")]
                 q = dict(q, suspect=rest, cut_kept=bool(q.get("cut_inside")), **{"pass": not q["problems"] and not rest})
@@ -1682,7 +1740,7 @@ class Clip:
             self.state["latency"] = (self.state.get("latency") or [])[-30:] + [round(now - item["t0"], 1)]
             self.done_times.append(now)
             self.session["shots"] += 1
-            if (item["mode"] == "backup" or accepted) and n not in self.state["fallback"]:
+            if (item.get("base_mode", item["mode"]) == "backup" or accepted) and n not in self.state["fallback"]:
                 self.state["fallback"].append(n)
                 self.check_fallback()
         log(f"Plan {n} fait ({item['mode']}, graine {item['seed']}, {q.get('frames')} images)")
@@ -1719,7 +1777,7 @@ class Clip:
             self.keep_best(n, item, q, mp4, expected)
             log(f"Plan {n} refusé ({item['mode']}, graine {item['seed']}) : "
                 f"{'; '.join((q.get('problems') or []) + (q.get('suspect') or []))[:300]}")
-            if item["mode"] == "backup":
+            if item.get("base_mode", item["mode"]) == "backup":  # secours, réinterpolé ou non : dernier essai
                 accept = self.best.pop(n, None)
                 failed = accept is None
             else:
@@ -1907,13 +1965,17 @@ class Clip:
         self.maybe_degrade()
 
     def encode_wan(self, todo):
-        """E4b : prompts de mouvement (et de secours) encodés par umt5 sur le dernier GPU, puis /free."""
+        """E4b : prompts de mouvement (et de secours) encodés par umt5 sur le dernier GPU en service, puis /free
+        (serveur mis de côté pendant les images clés : l'autre GPU encode, puis fait seul tous les plans)."""
         texts = {}
         for n in todo:
             sh = self.shot(n)
             texts[f"m{n:03d}"] = sh["motion_prompt"]
             texts[f"n{n:03d}"] = sh["backup"]["motion_prompt"]
-        s = self.servers[-1]
+        live = self.live_servers()
+        if not live:
+            raise RuntimeError("aucun serveur ComfyUI utilisable")
+        s = live[-1]
         conds = self.encode_texts(s, "wan", texts)
         s.free()
         return conds

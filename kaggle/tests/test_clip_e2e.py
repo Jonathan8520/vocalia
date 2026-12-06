@@ -33,6 +33,7 @@ import unittest
 import urllib.parse
 import uuid
 import wave
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -746,6 +747,65 @@ class UnitTest(unittest.TestCase):
         self.assertFalse(d.can_start(1))
         self.assertLess(clip.Deadline(600).left(), 0)  # échéance plus courte que la marge : rien ne démarre
 
+    def test_echeance_dernier_plan_repris_d_un_voisin(self):
+        """Porte de next_item fermée sur le dernier plan en file (ici la reprise d'un essai raté, que maybe_degrade
+        ne voit pas) alors que le montage tient encore : le plan reprend un plan voisin et le clip se monte dans la
+        session, au lieu d'une sortie partielle sans clip. Sans le temps du montage, ou au-delà de FALLBACK_MAX
+        (plans en cours comptés), arrêt propre « echeance » comme avant."""
+        bpm, D = 100.0, 60.0
+        beats = [round(0.3 + i * 0.6, 4) for i in range(int((D - 0.3) / 0.6) + 1)]
+        plan = [("intro", 0.0), ("verse", 5.1), ("chorus", 24.3), ("verse", 43.5)]
+        secs = [{"label": lab, "occurrence": 1 + sum(x[0] == lab for x in plan[:i]), "s": t,
+                 "e": plan[i + 1][1] if i + 1 < len(plan) else D, "conf": 1.0, "lines": []}
+                for i, (lab, t) in enumerate(plan)]
+        tl = {"v": 1, "duration_s": D, "bpm": bpm, "beats_per_bar": 4, "free_tempo": False, "beats": beats,
+              "downbeats": beats[::4], "sections": secs, "lines": []}
+
+        def setup(now, fallback=(), inflight=()):
+            pl = cuts.plan(tl)
+            shots, segs = pl["shots"], pl["segments"]
+            for sh in shots:
+                sh.update({"seed": 100 + sh["n"], "files": {"video": f"clip/plans/plan_{sh['n']:03d}.mp4"}})
+            ns = [sh["n"] for sh in shots if sh["segments"]]
+            last = ns[-1]
+            st = {"seed": 100, "storyboard": {"segments": segs, "shots": shots}, "shots": {}, "keys": {}, "refs": {},
+                  "fallback": list(fallback), "latency": [900.0] * 4, "max_share": clip.REUSE_SHARE}
+            for n in ns:
+                st["shots"][str(n)] = {"status": "done", "file": shots[n]["files"]["video"], "mode": "main",
+                                       "tries": [{"mode": "main", "seed": 100 + n, "pass": True}]}
+            for n in (last, *inflight):
+                st["shots"][str(n)] = {"status": "todo", "tries": [{"mode": "main", "seed": 100 + n, "pass": False}]}
+            c = clip.Clip.__new__(clip.Clip)
+            c.lock, c.warnings, c.p, c.state = threading.RLock(), [], {"seed": 100}, st
+            c.D, c.probe, c.servers, c.dead = D, {}, [], set()
+            c.halt, c.stop_reason, c.switch = threading.Event(), None, False
+            c.deadline = clip.Deadline(10200, t0=0.0, clock=lambda: now)  # arrêt interne à 9000 s
+            c.inflight = {n: {"n": n} for n in inflight}
+            c.pending = deque([{"n": last, "mode": "main", "seed": 1100 + last, "rife": "rife"}])
+            c.progress_drain = lambda t: None
+            return c, last
+
+        with mock.patch.object(clip, "log", _quiet):
+            for fb in ((), (0, 1)):
+                c, last = setup(7700.0, fallback=fb)  # 7700 + 1,3 x 900 + 250 > 9000 : porte fermée ; 1300 s restent
+                self.assertFalse(c.deadline.can_start(c.start_estimate()))
+                self.assertIsNone(c.next_item())
+                self.assertIsNone(c.stop_reason)
+                self.assertEqual(c.rec(last)["status"], "fallback")
+                self.assertEqual((c.todo_ns(), list(c.pending)), ([], []))
+                sb = c.state["storyboard"]
+                cuts.check_links(sb["segments"], sb["shots"])
+                self.assertTrue(all(c.rec(g["shot"])["status"] == "done" for g in sb["segments"]))  # montage possible
+                self.assertTrue(any(w.startswith(f"échéance : plan {last}") for w in c.warnings), c.warnings)
+
+            # 16 plans : 3 en repli au plus (FALLBACK_MAX) ; 200 s < montage ; 4 en repli, plan en cours compté
+            for now, fb, infl in ((8800.0, (), ()), (7700.0, (0, 1, 2), ()), (7700.0, (0, 1), (2,))):
+                c, last = setup(now, fallback=fb, inflight=infl)
+                self.assertIsNone(c.next_item(), (now, fb, infl))
+                self.assertEqual(c.stop_reason, "echeance", (now, fb, infl))
+                self.assertEqual(c.rec(last)["status"], "todo")
+                self.assertEqual([it["n"] for it in c.pending], [last])
+
     def test_job_ok_suit_partial(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(common, "WORK", tmp):
             for partial, ok in ((True, False), (False, True), (None, True)):
@@ -815,6 +875,60 @@ class UnitTest(unittest.TestCase):
                    "storyboard": {"shots": [{"n": i, "seed": 100 + i} for i in range(4)]}}
         c.p = {"seed": 500}
         self.assertEqual(c.wan_seed(3), 103)  # essais déjà faits : graines inchangées
+
+    def test_rythme_mesure_serveurs_en_phase(self):
+        """rate() : deux serveurs indépendants en phase finissent leurs plans par paires (banc M3 : 823 s par plan,
+        57 s d'écart) ; le rythme reste d'environ 411 s par plan quel que soit le nombre de plans faits (jamais 57 s,
+        sinon maybe_degrade ne voit pas l'échéance). Pipeline régulier (« experts ») et un seul GPU : inchangés."""
+        c = clip.Clip.__new__(clip.Clip)
+        c.servers, c.dead = [mock.Mock(gpu=0), mock.Mock(gpu=1)], set()
+        c.p, c.gpus, c.state, c.done_times = {"schedule": "independent"}, 2, {"latency": []}, []
+        for k in range(1, 8):
+            for t in (k * 823.0 - 57.0, k * 823.0):
+                c.done_times.append(t)
+                c.state["latency"].append(823.0)
+                self.assertAlmostEqual(c.rate(), 411.5, delta=1.0, msg=f"{len(c.done_times)} plans faits")
+        c.done_times = []
+        for i in range(12):  # pipeline régulier : un plan toutes les 400 s
+            c.done_times.append(i * 400.0)
+            if i >= 3:
+                self.assertAlmostEqual(c.rate(), 400.0, msg=f"{i + 1} plans faits")
+        c.dead = {1}  # un seul serveur : écarts voisins, comme avant
+        c.done_times = [0.0, 800.0, 1600.0]
+        self.assertAlmostEqual(c.rate(), 800.0)
+
+    def test_textes_wan_sur_un_serveur_en_service(self):
+        """GPU 1 mis de côté pendant les images clés (ServerDown, self.dead) : les prompts de mouvement sont encodés
+        sur le GPU 0, qui fera seul tous les plans, et non sur le serveur mort (ComfyError, job en échec) ; plus aucun
+        serveur en service : erreur claire."""
+        class Srv:
+            def __init__(self, gpu):
+                self.gpu, self.freed = gpu, 0
+
+            def free(self):
+                self.freed += 1
+
+        c = clip.Clip.__new__(clip.Clip)
+        c.servers, c.dead = [Srv(0), Srv(1)], set()
+        c.state = {"storyboard": {"shots": [{"n": i, "motion_prompt": f"m{i}", "backup": {"motion_prompt": f"b{i}"}}
+                                            for i in range(2)]}}
+        used = []
+
+        def encode(s, kind, texts):
+            used.append((s.gpu, kind))
+            return {k: f"c_{k}" for k in texts}
+        with mock.patch.object(c, "encode_texts", side_effect=encode):
+            self.assertEqual(c.encode_wan([0, 1]), {"m000": "c_m000", "n000": "c_n000", "m001": "c_m001",
+                                                    "n001": "c_n001"})
+            self.assertEqual(used, [(1, "wan")])  # deux serveurs en service : le dernier, comme avant
+            c.dead.add(1)
+            c.encode_wan([1])
+            self.assertEqual(used[-1], (0, "wan"))
+            self.assertEqual([s.freed for s in c.servers], [1, 1])
+            c.dead.add(0)
+            with self.assertRaisesRegex(RuntimeError, "aucun serveur ComfyUI utilisable"):
+                c.encode_wan([1])
+        self.assertEqual(len(used), 2)
 
     def test_suite_apres_echec_refait_rates_et_repris(self):
         """Suite d'une session en échec (R4) : plans ratés refaits avec d'autres graines (+3000) ; après « trop de
@@ -931,6 +1045,40 @@ class UnitTest(unittest.TestCase):
             self.assertEqual((info["frames"], info["fps"]), (17, 32.0))
             with self.assertRaises(RuntimeError):
                 clip.cpu_interpolate(paths, os.path.join(tmp, "x.mp4"), expected=18, workdir=tmp)
+
+    @unittest.skipUnless(HAS_FF, "ffmpeg absent")
+    def test_reinterpolation_plan_coupe(self):
+        """Plan RIFE dont le seul défaut est une coupe nette : images d'origine (une sur deux, noms ComfyUI réels
+        <préfixe>_00001_.png, _00003_ ... : numérotation à trous) réinterpolées sur CPU avec détection de scène, plan
+        livré avec la coupe gardée, sans nouvel essai Wan."""
+        with tempfile.TemporaryDirectory() as tmp:
+            a = picture(5, 160, 96)
+            b = np.ascontiguousarray(255 - picture(77, 160, 96)[..., ::-1])  # autre scène, très différente
+            seq = list(shot_frames(a, 21, 2)) + list(shot_frames(b, 21, 2))[1:]  # 41 images d'origine, 81 après x2
+            paths = []
+            for i, f in enumerate(seq):
+                p = os.path.join(tmp, f"p003_m5_{i + 1:05d}_.png")
+                _png(f, p)
+                paths.append(p)
+            random.Random(3).shuffle(paths)  # ordre de la liste quelconque : seuls les numéros comptent
+            c = clip.Clip.__new__(clip.Clip)
+            c.tmp, c.probe, c.lock, c.stage_times = tmp, {"missing": []}, threading.RLock(), {}
+            c.state = {"shots": {}}
+            done, failed = [], []
+            c.shot_done = lambda it, mp4, q, accepted=False: done.append((it, q, os.path.isfile(mp4)))
+            c.attempt_failed = lambda it, q, mp4=None: failed.append(q)
+            item = {"n": 3, "tag": "p003_m5", "frames_src": 41, "rife": video.RIFE, "camera": "push_in",
+                    "mode": "main", "seed": 7}
+            c.post_shot(item, paths)
+            self.assertEqual(failed, [])
+            self.assertEqual(len(done), 1)
+            it, q, exists = done[0]
+            self.assertEqual((it["mode"], it["rife"], exists), ("reinterp", None, True))
+            self.assertEqual((q["pass"], q["cut_kept"], q["frames"], q["problems"], q["suspect"]),
+                             (True, True, 81, [], []))
+            tries = c.state["shots"]["3"]["tries"]
+            self.assertEqual([(t["mode"], t["cut"], t["pass"]) for t in tries], [("main", True, False)])
+            self.assertFalse(any(os.path.exists(p) for p in paths))  # PNG du plan supprimés
 
 
 # ---------------------------------------------------------------- essais complets

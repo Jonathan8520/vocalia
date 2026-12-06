@@ -1,0 +1,128 @@
+"""Enchaînement des essais d'un plan (pipeline/clip.py : post_shot, attempt_failed, next_try) sans GPU ni ffmpeg :
+encodage, contrôles et réinterpolation remplacés par des faux. Un plan de secours coupé dont la réinterpolation sur CPU
+échoue (exception, ou autre soupçon) reste le dernier essai : meilleur essai gardé ou plan raté, jamais le même
+secours relancé à la même graine sans fin.
+Lancer : cd kaggle && python3 -m unittest discover -s tests -p "test_clip_essais.py\""""
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from collections import deque
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from pipeline import clip, clip_qa, montage  # noqa: E402
+
+N, FR = 3, 9
+EXPECTED = (FR - 1) * clip.INTERP + 1
+
+
+def fake_check(path, expected, **k):
+    """Plan Wan : seulement un soupçon de coupe. Réinterpolation (_r.mp4) : coupe gardée, autre soupçon."""
+    if path.endswith("_r.mp4"):
+        return {"pass": False, "problems": [], "suspect": ["transformation progressive (SSIM 0.2)"],
+                "cut_inside": True, "frames": expected}
+    return {"pass": False, "problems": [], "suspect": ["coupe dans le plan à 0.20 s"], "cut_inside": True,
+            "frames": expected}
+
+
+def fake_encode(frames, mp4, **k):
+    open(mp4, "wb").close()
+
+
+class EssaisTest(unittest.TestCase):
+    def clip(self, tmp):
+        c = clip.Clip.__new__(clip.Clip)
+        c.lock, c.warnings, c.tmp, c.probe, c.rife, c.seq = threading.RLock(), [], tmp, {"missing": []}, "rife", 0
+        c.pending, c.inflight, c.best, c.stage_times = deque(), {}, {}, {}
+        c.p = {"seed": 100}
+        c.state = {"seed": 100, "wan_shift": 0, "fallback": [], "keys": {}, "refs": {}, "shots": {},
+                   "storyboard": {"segments": [], "shots": [
+                       {"n": i, "seed": 100 + i, "frames_src": FR, "camera": "static", "segments": [i],
+                        "files": {"video": f"clip/plans/plan_{i:03d}.mp4"}, "backup": {"camera": "static"}}
+                       for i in range(5)]}}
+        return c
+
+    def drive(self, c, tmp, cpu):
+        """Lance les essais de la file comme next_item + stage_full (images ComfyUI « tag_00001_.png »)."""
+        launched = []
+        with mock.patch.object(clip, "log", lambda *a, **k: None), \
+                mock.patch.object(montage, "encode_frames", fake_encode), \
+                mock.patch.object(clip_qa, "check_shot", fake_check), \
+                mock.patch.object(clip, "cpu_interpolate", cpu), \
+                mock.patch.object(c, "reassign", return_value=False), \
+                mock.patch.object(c, "start_ok", return_value=True), \
+                mock.patch.object(c, "checkpoint"), \
+                mock.patch.object(c, "shot_failed") as failed:
+            c.pending.append(c.first_try(N))
+            while c.pending and len(launched) < 8:
+                spec = c.pending.popleft()
+                c.seq += 1
+                item = dict(spec, frames_src=FR, camera="static", tag=f"p{N:03d}_{spec['mode'][0]}{c.seq}", t0=0.0)
+                launched.append((spec["mode"], spec["seed"]))
+                frames = []
+                for i in range(EXPECTED):
+                    p = os.path.join(tmp, f"{item['tag']}_{i + 1:05d}_.png")
+                    open(p, "wb").close()
+                    frames.append(p)
+                c.post_shot(item, frames)
+        return launched, failed
+
+    def test_secours_coupe_reinterpolation_en_exception(self):
+        def cpu(src, mp4, expected, workdir, scd=False, presorted=False):
+            raise ValueError("numérotation des images incomplète")
+        with tempfile.TemporaryDirectory() as tmp:
+            c = self.clip(tmp)
+            launched, failed = self.drive(c, tmp, cpu)
+        self.assertEqual(launched, [("main", 103), ("main", 103 + clip.SEED_RETRY),
+                                    ("backup", 103 + clip.SEED_BACKUP)])
+        failed.assert_called_once()
+        self.assertEqual(failed.call_args[0][0], N)
+        self.assertEqual(len(c.pending), 0)
+
+    def test_secours_coupe_reinterpolation_avec_soupcon(self):
+        def cpu(src, mp4, expected, workdir, scd=False, presorted=False):
+            open(mp4, "wb").close()
+        with tempfile.TemporaryDirectory() as work, mock.patch.object(clip.common, "WORK", work):
+            c = self.clip(work)
+            c.done_times, c.session = [], {"shots": 0}
+            launched, failed = self.drive(c, work, cpu)
+            self.assertEqual([m for m, _ in launched], ["main", "main", "backup"])
+            failed.assert_not_called()
+            r = c.rec(N)
+            self.assertEqual((r["status"], r["accepted"]), ("done", True))  # meilleur essai réinterpolé gardé
+            self.assertTrue(os.path.isfile(os.path.join(work, r["file"])))
+            self.assertEqual(c.state["fallback"], [N])
+            self.assertEqual(len(c.pending), 0)
+
+    def test_secours_reinterpole_reussi_compte_en_repli(self):
+        def cpu(src, mp4, expected, workdir, scd=False, presorted=False):
+            open(mp4, "wb").close()
+
+        def check(path, expected, **k):
+            if path.endswith("_r.mp4"):
+                return {"pass": True, "problems": [], "suspect": [], "cut_inside": True, "frames": expected}
+            return fake_check(path, expected, **k)
+        with tempfile.TemporaryDirectory() as work, mock.patch.object(clip.common, "WORK", work), \
+                mock.patch.object(clip_qa, "check_shot", check):
+            c = self.clip(work)
+            c.done_times, c.session = [], {"shots": 0}
+            c.rec(N)["tries"] = [{"mode": "main"}, {"mode": "main"}]
+            item = {"n": N, "mode": "backup", "seed": 2103, "rife": "rife", "frames_src": FR, "camera": "static",
+                    "tag": "p003_b1", "t0": 0.0}
+            frames = []
+            for i in range(EXPECTED):
+                frames.append(os.path.join(work, f"p003_b1_{i + 1:05d}_.png"))
+                open(frames[-1], "wb").close()
+            with mock.patch.object(clip, "log", lambda *a, **k: None), \
+                    mock.patch.object(montage, "encode_frames", fake_encode), \
+                    mock.patch.object(clip, "cpu_interpolate", cpu), mock.patch.object(c, "checkpoint"):
+                c.post_shot(item, frames)
+            self.assertEqual(c.rec(N)["status"], "done")
+            self.assertEqual(c.state["fallback"], [N])  # un secours reste un plan en repli (2.8)
+
+
+if __name__ == "__main__":
+    unittest.main()

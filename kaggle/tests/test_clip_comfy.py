@@ -283,6 +283,30 @@ class ServerTest(Tmp):
         self.assertIn("--cpu", a1)
         self.assertIn("--use-sage-attention", a1)
 
+    def test_journal_garde_apres_redemarrage(self):
+        """Clip.revive : save_log, start ; puis stop_servers : save_log vers le même nom. La trace du plantage
+        d'avant le redémarrage doit rester dans le journal copié à la fin."""
+        lines = iter(["Traceback : CUDA out of memory\n", "Starting server (redémarrage)\n"])
+
+        class P:
+            def __init__(self, args, **kw):
+                kw["stdout"].write(next(lines))
+                kw["stdout"].close()
+
+        s = comfy.Server(0, 8188, os.path.join(self.tmp, "w"))
+        dst = os.path.join(self.tmp, "journaux")
+        with mock.patch.object(comfy.subprocess, "Popen", P):
+            s.start()
+            s.save_log(dst)  # copie faite par revive avant le redémarrage
+            s.start()
+        path = s.save_log(dst)  # copie de stop_servers, même nom : écrase la précédente
+        self.assertEqual(path, os.path.join(dst, "comfy0.log"))
+        with open(path) as f:
+            text = f.read()
+        self.assertIn("CUDA out of memory", text)
+        self.assertIn("redémarrage", text)
+        self.assertLess(text.index("CUDA out of memory"), text.index("redémarrage"))
+
     def test_sage_et_mesures_par_phase(self):
         os.makedirs(os.path.dirname(self.s.logpath), exist_ok=True)
         with open(self.s.logpath, "w") as f:
