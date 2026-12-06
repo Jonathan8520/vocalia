@@ -137,7 +137,8 @@ class FrenchNonRegression(unittest.TestCase):
             "sections": ["Verse 1", "Chorus", "Verse 2", "Chorus", "Bridge", "Chorus", "Outro"],
             "lines": 34, "words": 241, "syllables_mean": 9.3, "syllables_sd": 0.8, "lines_over_12": 0,
             "rhyme_rate": 0.68, "has_chorus": True, "chorus_consistent": True, "chorus_count": 3,
-            "french_stopword_ratio": 0.44, "distinct_word_ratio": 0.51, "phrases_found": [True]})
+            "french_stopword_ratio": 0.44, "distinct_word_ratio": 0.51, "phrases_found": [True],
+        "bracket_lines": 0, "english_lines": 0})
         self.assertEqual(lm.verdict(m, "standard", "fr"), {"pass": True, "problems": []})
 
     def test_short_song_missing_phrase(self):
@@ -236,6 +237,40 @@ class Mix(unittest.TestCase):
         lyr = FR_MIX.replace("Gam zou lé-tova", "Sweet mama")
         self.assertEqual(lm.analyze(lyr, "fr", [], mix="en")["mix_count"], 0)
         self.assertEqual(lm.analyze(lyr, "fr", [], mix="en", declared=["Sweet mama"])["mix_count"], 1)
+
+
+class WrongLanguageLines(unittest.TestCase):
+    # Vu le 2026-12-06 (Ministral sur CPU, « Hanouka avec quelques mots d'hébreu ») : couplets en anglais entre
+    # crochets, refrain en français ; les contrôles passaient. Strophes de test écrites pour l'occasion.
+    EN_STANZA = ("[Around the candles of the night,\nWe sing together, you and I,\n"
+                 "Every flame is shining bright,\nLike the stars up in the sky.]")
+
+    def test_couplets_en_anglais_refuses(self):
+        lyr = FR_MIX.replace("[Verse 1]", "[Verse 1]\n" + self.EN_STANZA.strip("[]"), 1)
+        m = lm.analyze(lyr, "fr", [], mix="he")
+        self.assertEqual(m["english_lines"], 4)
+        self.assertIn("4 vers en anglais", lm.verdict(m, "courte", "fr")["problems"])
+
+    def test_strophe_entre_crochets_refusee(self):
+        lyr = FR_MIX.replace("[Verse 1]", "[Verse 1]\n" + self.EN_STANZA, 1)
+        m = lm.analyze(lyr, "fr", [], mix="he")
+        self.assertEqual(m["bracket_lines"], 2)  # premier et dernier vers de la strophe
+        self.assertIn("crochets dans les vers", lm.verdict(m, "courte", "fr")["problems"])
+
+    def test_francais_et_quelques_mots_anglais_acceptes(self):
+        for lyr, mix in ((FR_STANDARD, ""), (FR_MIX, "he"), (FR_MIX.replace("Gam zou lé-tova", "Forever and ever"), "en")):
+            m = lm.analyze(lyr, "fr", [], mix=mix)
+            self.assertEqual((m.get("english_lines", 0), m["bracket_lines"]), (0, 0), mix)
+        # Un seul vers en anglais (un refrain emprunté, « Happy birthday to you ») reste toléré.
+        lyr = FR_STANDARD.replace("Joyeux anniversaire maman chérie", "Happy birthday to you and the family", 1)
+        m = lm.analyze(lyr, "fr", [])
+        self.assertEqual(m["english_lines"], 1)
+        self.assertNotIn("vers en anglais", " ".join(lm.verdict(m, "standard", "fr")["problems"]))
+        self.assertFalse(lm._english_line("Tu as le sourire, on danse à la fête"))  # « as », « on », « a » : français
+
+    def test_mix_anglais_et_autres_langues_non_comptes(self):
+        self.assertNotIn("english_lines", lm.analyze(self.EN_STANZA.strip("[]"), "fr", [], mix="en"))
+        self.assertNotIn("english_lines", lm.analyze("[Verse]\nIch will was in dir ist", "de", []))
 
 
 class Phrases(unittest.TestCase):

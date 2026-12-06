@@ -22,6 +22,14 @@ VOWELS = "aeiouyàâäéèêëîïôöùûüœæáíóúãõòì"
 STOP_FR = set("le la les un une des de du et à au aux en dans pour sur avec que qui ne pas plus tout tous toi moi"
               " je tu il elle nous vous ils elles mon ma mes ton ta tes son sa ses notre nos votre vos est sont ce"
               " cette ces on y se te me lui leur comme mais ou où quand si".split())
+# Mots outils propres à l'anglais (aucun n'est un mot français courant : ni « a », « on », « me », « as », « do ») : un
+# vers qui en a au moins deux, et plus que de mots outils français, est compté comme écrit en anglais (vu le 2026-12-06 :
+# couplets entiers en anglais dans une chanson française « avec quelques mots d'hébreu », contrôles passés).
+STOP_EN = set("the and of to is are was were my your our their with for in it its this that what when where we you"
+              " they he she be will at from by like into all every let's i'm you're it's don't can't".split())
+# Langues pour lesquelles ce compte est fiable (en allemand, « in », « was », « will » sont des mots du pays ; en
+# italien, « in » aussi).
+EN_LINE_LANGS = ("fr", "he")
 # Mots outils de l'hébreu (sans voyelles) ; un mot préfixé (ו, ה, ב, ל, מ, ש, כ + mot outil) compte aussi.
 STOP_HE = set("""של את על עם אל לא כן גם כי אם או אבל רק עוד כבר כמו כל הכל מה מי איך למה זה זאת זו
 הוא היא הם הן אני אתה אנחנו אתם יש אין היה הייתה יהיה לי לך לו לה לנו שלי שלך שלו שלה שלנו
@@ -176,6 +184,12 @@ def phrases_found(lyrics, phrases, language="fr"):
     return out
 
 
+def _english_line(line):
+    ws = [w.replace("’", "'") for w in re.findall(r"[A-Za-z’']+", line.lower())]
+    en = sum(w in STOP_EN for w in ws)
+    return en >= 2 and en > sum(w in STOP_FR for w in ws)
+
+
 def he_stopword_ratio(words):
     hit = sum(w in STOP_HE or (len(w) > 2 and w[0] in HE_PREFIXES and w[1:] in STOP_HE) for w in words)
     return hit / max(1, len(words))
@@ -211,7 +225,12 @@ def analyze(lyrics, language="fr", phrases=None, mix="", declared=()):
         "french_stopword_ratio": 0,
         "distinct_word_ratio": round(len(set(words)) / max(1, len(words)), 2),
         "phrases_found": phrases_found(lyrics, phrases, language),
+        # Vers avec un crochet qui n'est pas une balise (« [Around a flickering… ») : description ou strophe entre
+        # crochets, qu'ACE-Step lirait de travers.
+        "bracket_lines": sum(1 for l in lines if "[" in l or "]" in l),
     }
+    if language in EN_LINE_LANGS and mix != "en":
+        res["english_lines"] = sum(1 for l in lines if _english_line(l))
     main_words = words
     exprs = langs.expressions_in(lyrics, language, mix, phrases, declared) if mix or language != "fr" else []
     if mix or exprs:
@@ -250,6 +269,10 @@ def verdict(m, duration="standard", language="fr"):
     # 0,09 sur du yiddish ; à recalibrer sur les propositions réelles (docs/RESULTS.md).
     if language == "he" and (m.get("hebrew_share", 1) < 0.6 or m.get("hebrew_stopword_ratio", 1) < 0.12):
         problems.append("ne semble pas en hébreu")
+    if m.get("english_lines", 0) >= 2:
+        problems.append(f"{m['english_lines']} vers en anglais")
+    if m.get("bracket_lines", 0):
+        problems.append("crochets dans les vers")
     if language != "he" and m.get("non_latin_share", 0) > 0:
         problems.append("expression à écrire en lettres latines")
     mix = m.get("mix")

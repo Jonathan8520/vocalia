@@ -276,7 +276,7 @@ def parse(text):
     clean = lambda s: s.strip().strip("*« »\"'").strip()
     out = {
         "title": clean(title.group(1))[:80] if title else "",
-        "caption": clean(music.group(1))[:300] if music else "",
+        "caption": clean(music.group(1).replace("*", ""))[:300] if music else "",
         "lyrics": normalize_tags(lyrics),
     }
     expressions = [clean(x) for x in re.split(r"[|;]", expr.group(1))] if expr else []
