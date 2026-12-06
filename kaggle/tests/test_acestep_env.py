@@ -886,6 +886,16 @@ class SongRunTests(unittest.TestCase):
                 good = {"model.safetensors": hashlib.sha256(b"poids").hexdigest()}
                 with mock.patch.dict(ae.EXTRA_LMS, {name: (repo, rev, good)}):
                     self.assertEqual(ae.extra_lm(name, ck), name)
+                    # Cache Kaggle monté : pas de téléchargement, mêmes empreintes vérifiées.
+                    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as ck2:
+                        os.makedirs(os.path.join(src, name))
+                        with open(os.path.join(src, name, "model.safetensors"), "wb") as f:
+                            f.write(b"poids")
+                        hub.snapshot_download.reset_mock()
+                        with mock.patch.object(ae, "find_input_dir", return_value=os.path.join(src, name)):
+                            self.assertEqual(ae.extra_lm(name, ck2), name)
+                        hub.snapshot_download.assert_not_called()
+                        self.assertTrue(os.path.exists(os.path.join(ck2, name, "model.safetensors")))
 
     def test_sans_gpu_aucune_candidate(self):
         with self.assertRaises(ae.GenerationFailed):

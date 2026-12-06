@@ -61,16 +61,23 @@ EXTRA_LMS = {
 
 
 def extra_lm(name, ck=None):
-    """Télécharge dans CODE_DIR/checkpoints/<name> un LM de EXTRA_LMS (révision épinglée, empreintes vérifiées) et
-    renvoie son nom pour load(lm=...). Refuse tout autre nom."""
+    """Prépare CODE_DIR/checkpoints/<name>, un LM de EXTRA_LMS : depuis le cache Kaggle (sortie du notebook de cache,
+    groupe cache.acestep_lm06, dossier au nom du LM) s'il est monté, sinon depuis Hugging Face (révision épinglée).
+    Empreintes vérifiées dans les deux cas. Renvoie son nom pour load(lm=...). Refuse tout autre nom."""
     import hashlib
     if name not in EXTRA_LMS:
         raise ValueError(f"LM inconnu : {name!r}")
     repo, rev, sums = EXTRA_LMS[name]
     dst = os.path.join(ck or os.path.join(CODE_DIR, "checkpoints"), name)
-    from huggingface_hub import snapshot_download
-    log(f"LM {name} depuis Hugging Face ({repo}@{rev[:8]})")
-    snapshot_download(repo, local_dir=dst, revision=rev)
+    cache = find_input_dir(name)
+    if cache:
+        log(f"LM {name} depuis le cache Kaggle :", cache)
+        if local_copy(cache, dst) == cache:
+            link_tree(cache, dst)
+    else:
+        from huggingface_hub import snapshot_download
+        log(f"LM {name} depuis Hugging Face ({repo}@{rev[:8]})")
+        snapshot_download(repo, local_dir=dst, revision=rev)
     for f, want in sums.items():
         h = hashlib.sha256()
         with open(os.path.join(dst, f), "rb") as fh:

@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from .acestep_env import EXTRA_LMS
 from .common import WORK, log
 
 # Révision de Comfy-Org/Frame-Interpolation vérifiée le 2026-12-06 (API HF : non soumis à acceptation) ; les
@@ -25,6 +26,9 @@ REALESR_URL = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0
 
 GROUPS = {
     "acestep": [("ACE-Music/Ace-Step1.5", "acestep-checkpoints", None)],
+    # LM 0.6B d'ACE-Step (chansons sur CPU, à l'essai) : dossier au nom du LM, que acestep_env.extra_lm retrouve.
+    "acestep_lm06": [(EXTRA_LMS["acestep-5Hz-lm-0.6B"][0], "acestep-5Hz-lm-0.6B", None,
+                      {"revision": EXTRA_LMS["acestep-5Hz-lm-0.6B"][1], "sha256": EXTRA_LMS["acestep-5Hz-lm-0.6B"][2]})],
     "ministral": [("mistralai/Ministral-3-8B-Instruct-2512-BF16", "ministral-3-8b",
                    ["model-*.safetensors", "model.safetensors.index.json", "config.json", "generation_config.json",
                     "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "chat_template.jinja",

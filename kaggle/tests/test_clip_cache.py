@@ -86,6 +86,12 @@ class GroupsTest(unittest.TestCase):
         self.assertTrue(all(e["revision"] is None and not e["sha256"] for g in ("acestep", "whisper", "images")
                             for e in cache.entries(g)))
 
+    def test_cache_du_lm_06_aligne_sur_acestep_env(self):
+        from pipeline import acestep_env
+        (e,) = cache.entries("acestep_lm06")
+        repo, rev, sums = acestep_env.EXTRA_LMS["acestep-5Hz-lm-0.6B"]
+        self.assertEqual((e["repo"], e["folder"], e["revision"], e["sha256"]), (repo, "acestep-5Hz-lm-0.6B", rev, sums))
+
     def test_timeline_trouve_beat_this(self):
         e = next(e for e in cache.entries("clip_outils") if e["kind"] == "url" and e["folder"] == timeline.BEAT_THIS_DIR)
         self.assertEqual(e["name"], timeline.BEAT_THIS_CKPT)
