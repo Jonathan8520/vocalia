@@ -339,7 +339,16 @@ Notebook `vocalia-dev-chanson-cpu` (v1), **sans GPU**, chanson courte (60 s), pa
   - Toutes réussies (seuil 0,35). Cette fois, le 1.7B est mieux entendu sur les trois graines. **Sur les 6 graines : 6 réussites sur 6 de chaque côté, rappel moyen 0,874 (1.7B) contre 0,880 (0.6B)** : pas de différence d'intelligibilité, l'écart entre graines domine. Temps : 612 à 651 s contre 873 à 924 s par candidate (−30 %), LM phase 1 33 à 42 s contre 68 à 77 s, phase 2 204 à 227 s contre 396 à 432 s. Paroles synchronisées : confiance 0,82 (0.6B) contre 0,95.
   - **Chanson de 3 min avec le 0.6B** (`vocalia-dev-chanson-cpu-lm06s`, mêmes paroles que la v4 du 1.7B, autre graine) : **réussie du premier coup, rappel 0,95**, 3 442 s de session (57 min) contre 3 657 s. Musique 2 140 s contre 2 623 s (−18 %) : LM phase 2 869 s contre 1 325 s pour 900 codes (0,97 s par code contre 1,47), diffusion et VAE 1 192 s contre 1 188 s. Le gain total est plus faible parce que les contrôles (566 s contre 444 s) et les paroles synchronisées (494 s contre 350 s ; confiance 0,89) ont pris plus de temps cette fois.
   - **Cache des poids du 0.6B** : notebook `vocalia-poids-chanson-lm06` (groupe `acestep_lm06`, sans GPU) : 1,37 Go, empreinte SHA-256 vérifiée, téléchargé en 10,7 s. Réglage `SONG_CPU_LM` du Worker prêt, désactivé.
-  - Reste à juger la musicalité, que le rappel ne mesure pas : évaluation automatique en cours (score esthétique d'un modèle ouvert, mesures de rythme, de tonalité et de structure), et troisième banc apparié lancé à 15:23 UTC (ballade, duo, graines 20261212 à 20261214).
+  - **Troisième banc apparié** (v3, 15:23 → 16:21 UTC ; ballade, duo, paroles du premier banc, graines 20261212 à 20261214) :
+
+| Graine | 1.7B : rappel, durée de la candidate | 0.6B : rappel, durée de la candidate |
+|---|---|---|
+| 20261212 | 1,00, 835 s | 0,86, 604 s |
+| 20261213 | 0,71, 862 s | 0,98, 603 s |
+| 20261214 | 0,61, 861 s | 0,92, 626 s |
+
+  - **Sur les 9 graines (trois styles, deux jeux de paroles, trois voix) : 9 réussites sur 9 de chaque côté, rappel moyen 0,840 (1.7B) contre 0,892 (0.6B)**, et 603 à 651 s par candidate d'une minute contre 835 à 924 s (−29 %). Le 0.6B gagne 5 paires sur 9 en rappel : aucune perte d'intelligibilité.
+  - Reste à juger la musicalité, que le rappel ne mesure pas : évaluation automatique en cours (score esthétique d'un modèle ouvert, mesures de rythme, de tonalité et de structure) sur les 18 candidates gardées.
 
 ## Caches de poids (sessions sans GPU, hors quota GPU)
 
