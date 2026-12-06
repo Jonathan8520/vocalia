@@ -137,7 +137,8 @@ class FrenchNonRegression(unittest.TestCase):
             "sections": ["Verse 1", "Chorus", "Verse 2", "Chorus", "Bridge", "Chorus", "Outro"],
             "lines": 34, "words": 241, "syllables_mean": 9.3, "syllables_sd": 0.8, "lines_over_12": 0,
             "rhyme_rate": 0.68, "has_chorus": True, "chorus_consistent": True, "chorus_count": 3,
-            "french_stopword_ratio": 0.44, "distinct_word_ratio": 0.51, "phrases_found": [True]})
+            "french_stopword_ratio": 0.44, "distinct_word_ratio": 0.51, "phrases_found": [True],
+        "bracket_lines": 0, "stray_words": [], "english_lines": 0})
         self.assertEqual(lm.verdict(m, "standard", "fr"), {"pass": True, "problems": []})
 
     def test_short_song_missing_phrase(self):
@@ -182,6 +183,39 @@ class Hebrew(unittest.TestCase):
     def test_niqqud_does_not_split_words(self):
         self.assertEqual(lm._words("גַּם זוּ לְטוֹבָה"), ["גם", "זו", "לטובה"])
         self.assertEqual(lm.line_syllables("גם זו לטובה"), lm.line_syllables("גַּם זוּ לְטוֹבָה"))
+
+    def test_vers_longs_en_hebreu(self):
+        # L'estimation compte ~1,7 syllabe de trop par vers hébreu : seuil 14 sur l'estimation (≈ 12 réelles).
+        ok = "כל שנה מחדש את החיים רוקדת"      # 11 syllabes réelles, 13 estimées
+        long_ = "אני אוהבת אותך אליוט כמו דינוזאור"  # 13 réelles, 15 estimées
+        self.assertEqual((lm.line_syllables(ok, "he"), lm.line_syllables(long_, "he")), (13, 15))
+        lyr = "[Verse]\n" + "\n".join([ok] * 8) + "\n[Chorus]\n" + "\n".join([ok] * 4)
+        self.assertEqual(lm.analyze(lyr, "he")["lines_over_12"], 0)
+        self.assertEqual(lm.analyze(lyr.replace(ok, long_), "he")["lines_over_12"], 12)
+        self.assertEqual(lm.analyze("[Verse]\n" + "un deux trois quatre cinq six sept huit neuf dix onze douze treize", "fr")
+                         ["lines_over_12"], 1)  # français : seuil inchangé
+
+    def test_ecriture_inattendue(self):
+        # Accidents vus sur Gemma 4 (2026-12-06) : arabe, coréen et thaï collés dans l'hébreu, fragment latin dans un mot.
+        for bad in ("את מטפלת בה بكل אהבה", "רץ들이 אליך עם שמחה", "עם รถ של כבאי אדום", "בין סמingly של ירושלים",
+                    "בין סמTOות של ירושלים"):
+            lyr = HE_SONG.replace("[Chorus]", "[Chorus]\n" + bad, 1)
+            m = lm.analyze(lyr, "he")
+            self.assertTrue(m["stray_words"], bad)
+            self.assertTrue(any(p.startswith("mots dans une écriture inattendue")
+                                for p in lm.verdict(m, "standard", "he")["problems"]), bad)
+        # Rien à signaler : hébreu seul, nom en lettres latines, français accentué, niqqud, ligatures.
+        self.assertEqual(lm.analyze(HE_SONG, "he")["stray_words"], [])
+        self.assertEqual(lm.analyze(HE_SONG.replace("[Chorus]", "[Chorus]\nעם Biscuit בדרך", 1), "he")["stray_words"], [])
+        self.assertEqual(lm.analyze(FR_STANDARD + "\nŒuvre, cœur, déjà, Straße, señora", "fr")["stray_words"], [])
+        self.assertEqual(lm.analyze("[Verse]\nגַּם זוּ לְטוֹבָה", "he")["stray_words"], [])
+        # Signes sans écriture propre (revue du 2026-12-06) : indicateurs ordinaux, lettres modificatives, exposants.
+        for ok in ("Feliz 80º aniversário", "A 1ª vez que te vi", "Le 1ᵉʳ janvier", "Inshaʾallah", "Lʼamour",
+                   "Dix m² de jardin", "Henri Ⅱ et ½ gâteau", "My 2ⁿᵈ chance", "x au carré, 2ⁱ", "5 µg de sucre"):
+            self.assertEqual(lm.stray_words([ok]), [], ok)
+        # Une vraie écriture étrangère, même en lettre modificative, reste signalée ; suffixe hébreu collé aussi.
+        self.assertEqual(lm.stray_words(["Привет", "selfieים", "аᵸ"]), ["привет", "selfieים", "аᵸ"])
+        self.assertEqual([lm.letter_script(c) for c in "aשº²ж"], ["latin", "he", "neutral", "neutral", "other"])
 
     def test_hebrew_syllables(self):
         for word, n in (("שלום", 2), ("אמא", 2), ("לטובה", 3), ("גם", 1), ("אהבה", 3), ("ירושלים", 4)):
@@ -236,6 +270,40 @@ class Mix(unittest.TestCase):
         lyr = FR_MIX.replace("Gam zou lé-tova", "Sweet mama")
         self.assertEqual(lm.analyze(lyr, "fr", [], mix="en")["mix_count"], 0)
         self.assertEqual(lm.analyze(lyr, "fr", [], mix="en", declared=["Sweet mama"])["mix_count"], 1)
+
+
+class WrongLanguageLines(unittest.TestCase):
+    # Vu le 2026-12-06 (Ministral sur CPU, « Hanouka avec quelques mots d'hébreu ») : couplets en anglais entre
+    # crochets, refrain en français ; les contrôles passaient. Strophes de test écrites pour l'occasion.
+    EN_STANZA = ("[Around the candles of the night,\nWe sing together, you and I,\n"
+                 "Every flame is shining bright,\nLike the stars up in the sky.]")
+
+    def test_couplets_en_anglais_refuses(self):
+        lyr = FR_MIX.replace("[Verse 1]", "[Verse 1]\n" + self.EN_STANZA.strip("[]"), 1)
+        m = lm.analyze(lyr, "fr", [], mix="he")
+        self.assertEqual(m["english_lines"], 4)
+        self.assertIn("4 vers en anglais", lm.verdict(m, "courte", "fr")["problems"])
+
+    def test_strophe_entre_crochets_refusee(self):
+        lyr = FR_MIX.replace("[Verse 1]", "[Verse 1]\n" + self.EN_STANZA, 1)
+        m = lm.analyze(lyr, "fr", [], mix="he")
+        self.assertEqual(m["bracket_lines"], 2)  # premier et dernier vers de la strophe
+        self.assertIn("crochets dans les vers", lm.verdict(m, "courte", "fr")["problems"])
+
+    def test_francais_et_quelques_mots_anglais_acceptes(self):
+        for lyr, mix in ((FR_STANDARD, ""), (FR_MIX, "he"), (FR_MIX.replace("Gam zou lé-tova", "Forever and ever"), "en")):
+            m = lm.analyze(lyr, "fr", [], mix=mix)
+            self.assertEqual((m.get("english_lines", 0), m["bracket_lines"]), (0, 0), mix)
+        # Un seul vers en anglais (un refrain emprunté, « Happy birthday to you ») reste toléré.
+        lyr = FR_STANDARD.replace("Joyeux anniversaire maman chérie", "Happy birthday to you and the family", 1)
+        m = lm.analyze(lyr, "fr", [])
+        self.assertEqual(m["english_lines"], 1)
+        self.assertNotIn("vers en anglais", " ".join(lm.verdict(m, "standard", "fr")["problems"]))
+        self.assertFalse(lm._english_line("Tu as le sourire, on danse à la fête"))  # « as », « on », « a » : français
+
+    def test_mix_anglais_et_autres_langues_non_comptes(self):
+        self.assertNotIn("english_lines", lm.analyze(self.EN_STANZA.strip("[]"), "fr", [], mix="en"))
+        self.assertNotIn("english_lines", lm.analyze("[Verse]\nIch will was in dir ist", "de", []))
 
 
 class Phrases(unittest.TestCase):

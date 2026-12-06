@@ -965,6 +965,99 @@ class UnitTest(unittest.TestCase):
                 self.assertEqual(d.todo_ns(), todo, kind)
                 c.state.pop("clip_error", None)
 
+    def _stale_best(self, c, tmp, n, short=4, score=1):
+        """Meilleur essai de n fait avant un allongement du plan (frames_src - short)."""
+        os.makedirs(os.path.join(tmp, "plans"), exist_ok=True)
+        path = os.path.join(tmp, "plans", f"meilleur_{n:03d}.mp4")
+        open(path, "wb").close()
+        fr = int(c.shot(n)["frames_src"]) - short
+        item = {"n": n, "mode": "main", "seed": 100 + n, "rife": "rife", "frames_src": fr, "t0": 0.0,
+                "camera": None, "tag": f"p{n}"}
+        q = {"pass": False, "problems": [], "suspect": ["transformation progressive"],
+             "frames": (fr - 1) * clip.INTERP + 1}
+        c.best[n] = {"score": score, "path": path, "q": q, "item": item}
+        return path
+
+    def test_meilleur_essai_trop_court_jamais_accepte(self):
+        """Plan allongé par maybe_degrade (source d'un créneau repris) après son meilleur essai : l'essai, trop court
+        pour ses créneaux, ferait échouer le montage à chaque suite. Effacé par maybe_degrade ; jamais accepté par
+        tail_reuse ni attempt_failed ; jamais préféré à un essai neuf de la bonne longueur."""
+        chorus = [("intro", 0.0), ("verse", 5.1), ("chorus", 24.3), ("verse", 43.5)]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(clip, "log", _quiet):
+            # maybe_degrade : plan allongé -> meilleur essai effacé
+            clock = [0.0]
+            c = self._tail_clip(chorus, (7,), clock)
+            c.tmp, c.save_state, c.done_times = tmp, (lambda: None), []
+            path = self._stale_best(c, tmp, 7, short=0)
+
+            def grow(segs, shots, target, **k):
+                shots[7]["frames_src"] = int(shots[7]["frames_src"]) + 4
+                return 1
+            clock[0] = c.deadline.stop_at - c.post_estimate() - 100.0
+            with mock.patch.object(clip.time, "time", lambda: clock[0]), \
+                    mock.patch.object(clip.cuts, "reuse_more", side_effect=grow):
+                c.maybe_degrade()
+            self.assertEqual((c.best, os.path.exists(path)), ({}, False))
+
+            # tail_reuse : pas d'acceptation d'un essai trop court (reprise relevée, ou état rendu tel quel)
+            c = self._tail_clip(chorus, (), [7700.0])
+            last = max(sh["n"] for sh in c.live())
+            c.rec(last).update({"status": "todo", "tries": []})
+            c.pending.append({"n": last, "mode": "main", "seed": 1, "rife": "rife"})
+            for k in range(7):
+                c.sb["segments"][k]["reuse"] = True
+            self._stale_best(c, tmp, last)
+            self.assertFalse(c.best_fits(last))
+            c.next_item()
+            self.assertNotEqual(c.rec(last).get("accepted"), True)
+            self.assertNotEqual(c.rec(last)["status"], "done")
+
+            # attempt_failed (secours raté) : essai trop court effacé, plan raté (reprise d'un voisin ou repli)
+            c = self._tail_clip(chorus, (), [0.0])
+            c.rec(last).update({"status": "todo", "tries": [{"mode": "main"}, {"mode": "main"}]})
+            path = self._stale_best(c, tmp, last)
+            fr = int(c.shot(last)["frames_src"])
+            item = {"n": last, "mode": "backup", "seed": 2100, "rife": "rife", "frames_src": fr, "t0": 0.0,
+                    "camera": None, "tag": "b"}
+            c.inflight[last] = item
+            with mock.patch.object(c, "shot_failed") as failed, mock.patch.object(c, "shot_done") as done:
+                c.attempt_failed(item, {"pass": False, "problems": ["image figée 2.00 s"], "suspect": [],
+                                        "frames": (fr - 1) * clip.INTERP + 1})
+            done.assert_not_called()
+            failed.assert_called_once()
+            self.assertEqual((c.best, os.path.exists(path)), ({}, False))
+
+            # keep_best : un essai neuf de la bonne longueur remplace l'ancien, même avec plus de soupçons
+            c = self._tail_clip(chorus, (), [0.0])
+            c.tmp, c.seq = tmp, 3
+            self._stale_best(c, tmp, last, score=0)
+            mp4 = os.path.join(tmp, "plans", "p_neuf.mp4")
+            open(mp4, "wb").close()
+            new = dict(item, mode="main", tag="neuf")
+            c.keep_best(last, new, {"problems": [], "suspect": ["a", "b"], "frames": (fr - 1) * clip.INTERP + 1},
+                        mp4, (fr - 1) * clip.INTERP + 1)
+            self.assertTrue(c.best_fits(last))
+            self.assertEqual(c.best[last]["item"]["tag"], "neuf")
+
+    def test_suite_garde_le_montage_prudent(self):
+        """Échec des contrôles finaux, puis suite au montage prudent finie en sortie partielle : la suite suivante
+        monte encore prudemment (le marqueur reste dans l'état)."""
+        with mock.patch.object(clip, "log", _quiet):
+            c = self._tail_clip([("intro", 0.0), ("verse", 5.1), ("chorus", 24.3)], (), [0.0])
+            st = json.loads(json.dumps(c.state))
+            st["clip_error"] = {"kind": "final", "message": "x"}
+
+            def suite(prev):
+                d = clip.Clip.__new__(clip.Clip)
+                d.warnings, d.lock, d.safe_montage = [], threading.RLock(), False
+                with mock.patch.object(clip.Clip, "wpath", lambda self, rel: __file__):
+                    d.adopt_previous(json.loads(json.dumps(prev)))
+                return d
+            b = suite(st)  # suite B : montage prudent
+            self.assertTrue(b.safe_montage)
+            b.state.pop("clip_error", None)  # B finie en sortie partielle : pas d'échec « final » dans son état
+            self.assertTrue(suite(b.state).safe_montage)  # suite C : toujours prudente
+
     def test_job_ok_suit_partial(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(common, "WORK", tmp):
             for partial, ok in ((True, False), (False, True), (None, True)):

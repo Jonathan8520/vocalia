@@ -811,8 +811,9 @@ class Clip:
             st["fallback"] = [x for x in st.get("fallback") or [] if x != n]
         if redo:
             self.warn(f"suite : {len(redo)} plan(s) raté(s) ou repris refaits avec d'autres graines")
-        if err.get("kind") == "final":
-            self.safe_montage = True
+        if err.get("kind") == "final" or st.get("safe_montage"):
+            # gardé dans l'état : une suite au montage prudent finie en sortie partielle le garde pour la suivante
+            self.safe_montage = st["safe_montage"] = True
             self.warn("suite après l'échec des contrôles finaux : montage prudent (coupes franches, débit -30 %)")
 
     # ---------------------------------------------------------------- E1 à E3
@@ -1482,7 +1483,7 @@ class Clip:
         for n in ns:
             if self.reassign(n, quiet=True):
                 moved.append(n)
-            elif n in self.best:
+            elif self.best_fits(n):
                 accept.append(n)
             elif self.reassign(n, max_share=REUSE_SHARE_LONG, quiet=True) or self.reassign(n, caps=False, quiet=True):
                 moved.append(n)
@@ -1493,8 +1494,7 @@ class Clip:
                 return False
         for n in moved:
             self.rec(n)["tail"] = True
-            with contextlib.suppress(OSError):
-                os.remove((self.best.pop(n, None) or {}).get("path") or "")
+            self.drop_best(n)
             self.warn(f"échéance : plan {n} pas lancé, créneaux repris d'un plan voisin")
         for n in accept:  # en vol jusqu'à leur shot_done : maybe_degrade (checkpoint) ne les convertit pas
             self.inflight[n] = self.best[n]["item"]
@@ -1792,12 +1792,27 @@ class Clip:
             with contextlib.suppress(OSError):
                 os.remove(b["path"])
 
+    def best_fits(self, n):
+        """Le meilleur essai gardé de n a encore la longueur du plan : maybe_degrade (cuts.reuse_more) a pu allonger
+        le plan depuis, s'il est devenu la source d'un créneau repris ; un essai trop court ferait échouer le montage."""
+        b = self.best.get(n)
+        return bool(b) and int(b["item"]["frames_src"]) == int(self.shot(n)["frames_src"])
+
+    def take_best(self, n):
+        """Retire et renvoie le meilleur essai de n s'il a la longueur du plan ; sinon l'efface et renvoie None."""
+        if self.best_fits(n):
+            return self.best.pop(n)
+        self.drop_best(n)
+        return None
+
     def keep_best(self, n, item, q, mp4, expected):
         """Garde le meilleur essai raté UTILISABLE : bon nombre d'images et aucun problème de contenu (figé, noir,
         uniforme, sans mouvement, cadence) ; seuls des soupçons (coupe, transformation progressive) sont tolérés.
         Jamais une image fixe ou noire (CLAUDE.md 2.3, 2.8 : le secours passe les mêmes contrôles de mouvement)."""
         if not mp4:
             return
+        if n in self.best and int(self.best[n]["item"]["frames_src"]) != int(item["frames_src"]):
+            self.drop_best(n)  # essai d'avant un allongement du plan : trop court, jamais comparé
         old = self.best.get(n)
         usable = q.get("frames") == expected and not q.get("problems")
         score = len(q.get("suspect") or [])
@@ -1819,21 +1834,24 @@ class Clip:
         with self.lock:
             rec = self.rec(n)
             rec["tries"].append(self.try_record(item, q))
-            self.inflight.pop(n, None)
             self.keep_best(n, item, q, mp4, expected)
             log(f"Plan {n} refusé ({item['mode']}, graine {item['seed']}) : "
                 f"{'; '.join((q.get('problems') or []) + (q.get('suspect') or []))[:300]}")
             if item.get("base_mode", item["mode"]) == "backup":  # secours, réinterpolé ou non : dernier essai
-                accept = self.best.pop(n, None)
+                accept = self.take_best(n)
                 failed = accept is None
             else:
                 nxt = self.next_try(n, rec["tries"][-1])
                 if nxt is not None and not self.start_ok(n, nxt["mode"] == "backup"):
                     nxt = None  # essai suivant impossible (pas d'image de départ) : meilleur essai gardé s'il y en a un
-                    accept = self.best.pop(n, None)
+                    accept = self.take_best(n)
                     failed = accept is None
                 if nxt is not None:
                     self.pending.appendleft(nxt)
+            # Accepté ou raté : en vol jusqu'à shot_done / shot_failed (qui l'en retirent sous le verrou), pour que le
+            # maybe_degrade d'un autre fil ne le convertisse pas entre-temps (comme tail_reuse).
+            if not (accept or failed):
+                self.inflight.pop(n, None)
         if accept:
             self.warn(f"plan {n} gardé avec un soupçon : {'; '.join(accept['q'].get('suspect') or [])[:200]}")
             self.shot_done(accept["item"], accept["path"], accept["q"], accepted=True)
@@ -1974,6 +1992,7 @@ class Clip:
                 return
             keep = set(self.done_ns()) | set(self.inflight)
             target = max(len(keep), len(self.live()) - math.ceil((eta - self.deadline.stop_at) / rate))
+            before = {sh["n"]: sh.get("frames_src") for sh in self.sb["shots"]}
             conv = cuts.reuse_more(self.sb["segments"], self.sb["shots"], target, done=sorted(keep), fps=FPS,
                                    max_uses=MAX_USES, min_gap_s=MIN_GAP_S,
                                    max_share=float(self.state.get("max_share") or REUSE_SHARE))
@@ -1983,6 +2002,8 @@ class Clip:
                 if sh.get("dropped") and self.rec(sh["n"]).get("status") == "todo":
                     self.rec(sh["n"])["status"] = sh["status"] = "dropped"
                     self.drop_best(sh["n"])
+                elif sh.get("frames_src") != before.get(sh["n"]):
+                    self.drop_best(sh["n"])  # plan allongé (source d'un créneau repris) : meilleur essai trop court
             if conv:
                 d = self.state.get("degraded") or {"segments": 0}
                 d.update({"segments": d["segments"] + conv, "reason": "echeance"})

@@ -58,6 +58,87 @@ def dit_handler(device="cuda", config_path="acestep-v15-turbo", model=True):
                                  last_init_params={"config_path": config_path}, vocalia_nan=[])
 
 
+class ReleaseTests(unittest.TestCase):
+    """acestep_env.release : modèles d'ACE-Step libérés avant les paroles synchronisées sur CPU."""
+
+    def setUp(self):
+        mock.patch.object(ae, "log").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def handlers(self):
+        dit = types.SimpleNamespace(model=object(), vae=object(), text_encoder=object(), text_tokenizer=object(),
+                                    silence_latent=object(), mlx_vae=None, device="cpu", dtype="float32")
+        llm = types.SimpleNamespace(llm=object(), unloads=0)
+
+        def unload():
+            llm.unloads += 1
+            llm.llm = None
+        llm.unload = unload
+        return dit, llm
+
+    def test_libere_lm_dit_vae_encodeur(self):
+        dit, llm = self.handlers()
+        self.assertEqual(ae.release(dit, llm),
+                         ["lm", "model", "vae", "text_encoder", "text_tokenizer", "silence_latent"])
+        self.assertEqual((llm.unloads, llm.llm, dit.model, dit.vae, dit.text_encoder), (1, None, None, None, None))
+        self.assertEqual((dit.device, dit.dtype), ("cpu", "float32"))  # le reste du gestionnaire est gardé
+        self.assertEqual(ae.release(dit, llm), [])  # deuxième appel : rien à libérer, pas d'erreur
+        self.assertEqual(llm.unloads, 1)
+
+    def test_jamais_d_exception(self):
+        dit, llm = self.handlers()
+
+        def boom():
+            raise RuntimeError("unload")
+        llm.unload = boom
+        self.assertEqual(ae.release(dit, llm)[:2], ["model", "vae"])  # le LM n'a pas pu, le DiT si
+        self.assertEqual(ae.release(None, None), [])
+
+    @unittest.skipIf(torch is None, "torch absent")
+    def test_memoire_vraiment_rendue(self):
+        import gc
+        import weakref
+        t = torch.zeros(10)
+        dit = types.SimpleNamespace(model=t)
+        ref = weakref.ref(t)
+        del t
+        ae.release(dit, None)
+        gc.collect()
+        self.assertIsNone(ref())
+
+
+@needs_torch
+class QuantizeLmTests(unittest.TestCase):
+    """acestep_env.quantize_lm : LM en int8 dynamique sur CPU (banc d'essai lm_quant)."""
+
+    def setUp(self):
+        mock.patch.object(ae, "log").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def model(self):
+        torch.manual_seed(0)
+        return nn.Sequential(nn.Linear(16, 32), nn.SiLU(), nn.Linear(32, 8)).eval()
+
+    def test_couches_quantifiees_resultat_proche(self):
+        m = self.model()
+        x = torch.randn(2, 16)
+        with torch.inference_mode():
+            ref = m(x)
+        llm = types.SimpleNamespace(llm=m, device="cpu")
+        out = ae.quantize_lm(llm)
+        self.assertEqual(out["linears"], 2)
+        self.assertFalse(any(isinstance(x, nn.Linear) for x in m.modules()))
+        with torch.inference_mode():
+            got = llm.llm(x)
+        self.assertLess(float((got - ref).abs().max()), 0.05)
+
+    def test_rien_hors_cpu_ou_sans_lm(self):
+        m = self.model()
+        self.assertIsNone(ae.quantize_lm(types.SimpleNamespace(llm=m, device="cuda:1")))
+        self.assertTrue(any(isinstance(x, nn.Linear) for x in m.modules()))
+        self.assertIsNone(ae.quantize_lm(types.SimpleNamespace(llm=None, device="cpu")))
+
+
 class GuardFormulaTests(unittest.TestCase):
     """Même formule que MemoryUtilsMixin._vram_guard_reduce_batch d'ACE-Step (vérifiée contre la vraie méthode)."""
 
@@ -600,13 +681,20 @@ class SongRunTests(unittest.TestCase):
         def start(self, name):
             pass
 
-        def stop(self, name):
+        def stop(self, name):  # comme common.Job.stop : note la durée et la renvoie
             self.result["timings"][name] = 0.0
+            return 0.0
 
-    def run_standard(self, gpu=None, peaks=None):
-        """Chanson standard, 2 candidates, graine 42 ; gpu : FakeCuda du GPU du DiT (sinon pas de CUDA)."""
+        def save(self):  # instantané de ce que le Worker relirait si la session était tuée ici
+            import copy
+            self.saved = copy.deepcopy(self.result)
+
+    def run_standard(self, gpu=None, peaks=None, gpus=2, fails=(), plan=None, extra=None, transcribers=None):
+        """Chanson standard, 2 candidates, graine 42 ; gpu : FakeCuda du GPU du DiT (sinon pas de CUDA) ; gpus : nombre
+        de GPU vus par song (0 : session Kaggle sans GPU) ; fails : graines dont la candidate échoue aux contrôles ;
+        plan : comportement de chaque appel d'ACE-Step (FakeAceStep)."""
         import tempfile
-        fake = FakeAceStep(langs={1: "he"}, gpu=gpu)  # chaque appel a sa phase 1 : la langue devinée peut différer
+        fake = FakeAceStep(langs={1: "he"}, gpu=gpu, plan=plan)  # chaque appel a sa phase 1 : langue devinée propre
         inference = types.ModuleType("acestep.inference")
         inference.GenerationParams, inference.GenerationConfig, inference.generate_music = fake.api
         inference.create_sample = mock.Mock(side_effect=AssertionError("paroles fournies : pas de create_sample"))
@@ -616,25 +704,40 @@ class SongRunTests(unittest.TestCase):
         dit = dit_handler()
 
         def report(path, lyrics, tr, **kw):  # la graine 43 est la plus intelligible
-            return {"verdict": {"pass": True}, "intelligibility": {"recall": 0.9 if "43" in path else 0.5},
+            ok = not any(f"/{x}.wav" in path for x in fails)
+            return {"verdict": {"pass": ok}, "intelligibility": {"recall": 0.9 if "43" in path else 0.5},
                     "signal": {"duration_s": 179.5}}
 
         def mp3(src, dst):
             with open(dst, "wb") as f:
                 f.write(b"ID3")
 
+        self.release = mock.Mock(return_value=["lm", "model"])
+        self.released_before_sync = []
+
+        self.sync_tr, self.saved_before_sync = [], []
+
+        def sync(*a, **k):
+            self.released_before_sync.append(self.release.called)
+            self.sync_tr.append(a[0])
+            self.saved_before_sync.append(getattr(job, "saved", None))
+            return None, {"seconds": 0.0}
+
         job = self.Job({"type": "song", "lyrics": "[Verse]\nUne chanson pour toi\n[Chorus]\nLa la la",
                         "style": "variete", "voice": "femme", "duration": "standard", "candidates": 2, "seed": 42,
-                        "keep_candidates": True})
+                        "keep_candidates": True, **(extra or {})})
         dit_gpu = (lambda h: (gpu, 0)) if gpu is not None else REAL_DIT_GPU
+        self.load = mock.Mock(return_value=(dit, "llm"))
+        self.transcriber = mock.Mock(return_value=types.SimpleNamespace(source="t"), side_effect=transcribers)
         with tempfile.TemporaryDirectory() as work, mock.patch.dict(sys.modules, pkgs), \
                 mock.patch.multiple(song, WORK=work, TMP=work, log=mock.DEFAULT, gpu_report=mock.DEFAULT,
                                     peak_vram_gb=mock.Mock(return_value=peaks or {"cuda:0": 13.6}), full_report=report,
-                                    encode_mp3=mp3,
-                                    Transcriber=mock.Mock(return_value=types.SimpleNamespace(source="t")),
-                                    sync_lyrics=mock.Mock(return_value=(None, {"seconds": 0.0})), _gpus=lambda: 2), \
+                                    encode_mp3=mp3, Transcriber=self.transcriber,
+                                    cpu_setup=mock.Mock(return_value={"threads": 4, "threads_default": 2, "nproc": 4}),
+                                    ram_peak_gib=mock.Mock(return_value=1.5),
+                                    sync_lyrics=sync, _gpus=lambda: gpus), \
                 mock.patch.multiple(ae, install=mock.DEFAULT, checkpoints=mock.Mock(return_value=("ck", "cache")),
-                                    load=mock.Mock(return_value=(dit, "llm")), log=mock.DEFAULT, _dit_gpu=dit_gpu):
+                                    load=self.load, log=mock.DEFAULT, _dit_gpu=dit_gpu, release=self.release):
             song.run(job)
             files = sorted(os.listdir(work))
         return job, fake, files
@@ -655,6 +758,180 @@ class SongRunTests(unittest.TestCase):
         self.assertEqual(job.result["outputs"]["audio"], "chanson.mp3")
         self.assertIn("generation_musique", job.result["timings"])
         self.assertEqual(files, ["candidat_0.mp3", "chanson.mp3"])
+
+    def test_appareils_avec_deux_gpu(self):
+        job, _, _ = self.run_standard()
+        self.release.assert_not_called()  # sur GPU, Whisper a son propre GPU : ACE-Step reste chargé
+        self.load.assert_called_once_with(lm="acestep-5Hz-lm-1.7B", device="cuda")
+        self.transcriber.assert_called_once_with(device="cuda:1")
+        self.assertNotIn("cpu", job.result["meta"])
+
+    def test_session_sans_gpu(self):
+        # Session Kaggle CPU (D21) : DiT, LM et Whisper sur CPU, même contrat ; une candidate coûte ~20 min sur CPU :
+        # la première passe les contrôles, on s'arrête là (pas de seconde candidate).
+        job, fake, files = self.run_standard(gpus=0, peaks={})
+        self.load.assert_called_once_with(lm="acestep-5Hz-lm-1.7B", device="cpu")
+        self.transcriber.assert_called_once_with(device="cpu")
+        meta = job.result["meta"]
+        self.assertEqual(meta["cpu"], {"threads": 4, "threads_default": 2, "nproc": 4, "ram_pic_gio_musique": 1.5,
+                                       "liberes": ["lm", "model"], "ram_pic_gio": 1.5})
+        # ACE-Step libéré une fois la musique faite, avant les paroles synchronisées (session CPU tuée sinon)
+        self.release.assert_called_once()
+        self.assertIs(self.release.call_args[0][1], "llm")
+        self.assertEqual(self.released_before_sync, [True])
+        self.assertEqual([c["config"]["seeds"] for c in fake.calls], [[42]])
+        b = meta["batches"]
+        self.assertEqual((b["n"], b["calls"], b["planned_calls"], b["seeds"], b["sequential"]), (2, 1, 2, [42], True))
+        self.assertEqual(len(b["detail"]), 1)
+        self.assertEqual(files, ["chanson.mp3"])
+        self.assertEqual(([r["seed"] for r in job.result["qa"]["candidates"]], job.result["qa"]["chosen"]), ([42], 0))
+        self.assertTrue({"generation_musique", "controles"} <= set(job.result["timings"]))
+        self.assertNotIn("vram_pic_go", meta)
+
+    def test_sans_gpu_seconde_candidate_si_echec(self):
+        job, fake, files = self.run_standard(gpus=0, peaks={}, fails=(42,))
+        self.release.assert_called_once()  # après la seconde candidate seulement (le DiT servait encore)
+        self.assertEqual(self.released_before_sync, [True])
+        # Whisper libéré avant la seconde candidate (mémoire), rechargé pour la contrôler
+        self.assertEqual(self.transcriber.call_args_list, [mock.call(device="cpu")] * 2)
+        self.assertEqual([c["config"]["seeds"] for c in fake.calls], [[42], [43]])
+        b = job.result["meta"]["batches"]
+        self.assertEqual((b["calls"], b["seeds"], len(b["detail"])), (2, [42, 43], 2))
+        self.assertEqual(([r["seed"] for r in job.result["qa"]["candidates"]], job.result["qa"]["chosen"]),
+                         ([42, 43], 1))
+        self.assertEqual(files, ["candidat_0.mp3", "chanson.mp3"])
+
+    def test_sans_gpu_deux_echecs_la_meilleure_livree(self):
+        job, fake, _ = self.run_standard(gpus=0, peaks={}, fails=(42, 43))
+        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual(job.result["qa"]["chosen"], 1)  # aucune ne passe : la plus intelligible, comme sur GPU
+
+    def test_sans_gpu_seconde_generation_impossible(self):
+        # La première a échoué aux contrôles, la seconde ne se génère pas : on livre la première plutôt que rien.
+        job, fake, files = self.run_standard(gpus=0, peaks={}, fails=(42,), plan={1: "raise"})
+        self.assertEqual(len(fake.calls), 2)
+        b = job.result["meta"]["batches"]
+        self.assertEqual(b["calls"], 2)
+        self.assertIn("stopped", b)
+        self.assertEqual(([r["seed"] for r in job.result["qa"]["candidates"]], files), ([42], ["chanson.mp3"]))
+        # Whisper, libéré avant la seconde candidate, est rechargé pour les paroles synchronisées (revue du
+        # 2026-12-06 : il restait à None et la chanson perdait ses paroles synchronisées en silence).
+        self.assertEqual(len(self.sync_tr), 1)
+        self.assertIsNotNone(self.sync_tr[0])
+        self.assertEqual(self.transcriber.call_count, 2)
+        # result.json réécrit avant les paroles synchronisées : cumul des appels et mesures de mémoire.
+        saved = self.saved_before_sync[0]
+        self.assertEqual((saved["meta"]["batches"]["calls"], saved["meta"]["batches"]["sequential"]), (2, True))
+        self.assertEqual(saved["meta"]["cpu"]["liberes"], ["lm", "model"])
+
+    def test_sans_gpu_whisper_impossible_a_recharger(self):
+        # Revue du 2026-12-06 : la vraie cause (mémoire, cache) va dans qa.lyrics_sync, pas une AttributeError sur None.
+        job, _, files = self.run_standard(gpus=0, peaks={}, fails=(42,), plan={1: "raise"},
+                                          transcribers=[types.SimpleNamespace(source="t"), MemoryError("plus de place")])
+        self.assertEqual(self.sync_tr, [])  # pas d'appel à sync_lyrics sans Whisper
+        self.assertEqual(job.result["qa"]["lyrics_sync"], {"error": "Whisper indisponible : MemoryError: plus de place",
+                                                           "seconds": 0.0})
+        self.assertIsNone(job.result["meta"]["lyrics_timing"])  # paroles fixes sur le site
+        self.assertEqual(files, ["chanson.mp3"])  # la chanson est livrée quand même
+
+    def test_sans_gpu_toutes_les_candidates_pour_le_banc(self):
+        # all_candidates (banc d'essai) : la seconde est faite même si la première passe les contrôles.
+        job, fake, files = self.run_standard(gpus=0, peaks={}, extra={"all_candidates": True})
+        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual(len(job.result["qa"]["candidates"]), 2)
+        self.assertEqual(sorted(files), ["candidat_0.mp3", "chanson.mp3"])
+
+    def test_options_du_banc_lm(self):
+        # thinking=False : pas de codes audio du LM ; lm_quant=int8 : LM quantifié, sur CPU seulement.
+        with mock.patch.object(ae, "quantize_lm", return_value={"linears": 3}) as q:
+            job, fake, _ = self.run_standard(gpus=0, peaks={}, extra={"thinking": False, "lm_quant": "int8"})
+            self.assertEqual(job.result["meta"]["cpu"]["lm_quant"], {"linears": 3})
+            self.assertEqual(q.call_count, 1)
+            self.assertTrue(all(c["params"].kw["thinking"] is False for c in fake.calls))
+            job, fake, _ = self.run_standard(gpus=2, peaks={"cuda:0": 13.6}, extra={"lm_quant": "int8"})
+            self.assertEqual(q.call_count, 1)  # GPU : rien
+            self.assertTrue(all(c["params"].kw["thinking"] is True for c in fake.calls))
+
+    def test_autre_lm_pour_le_banc(self):
+        # lm_model (banc d'essai) : LM téléchargé à une révision épinglée, puis chargé à la place du 1.7B.
+        with mock.patch.object(ae, "extra_lm", side_effect=lambda n: n) as x:
+            job, _, _ = self.run_standard(gpus=0, peaks={}, extra={"lm_model": "acestep-5Hz-lm-0.6B"})
+            self.assertEqual(x.call_args.args, ("acestep-5Hz-lm-0.6B",))
+            self.assertEqual(self.load.call_args.kwargs["lm"], "acestep-5Hz-lm-0.6B")
+            self.assertEqual(job.result["meta"]["lm_model"], "acestep-5Hz-lm-0.6B")
+            job, _, _ = self.run_standard(gpus=0, peaks={})
+            self.assertEqual(x.call_count, 1)  # production : rien de téléchargé, LM 1.7B
+            self.assertEqual(self.load.call_args.kwargs["lm"], "acestep-5Hz-lm-1.7B")
+            self.assertNotIn("lm_model", job.result["meta"])
+
+    def test_extra_lm_revision_et_empreinte(self):
+        import hashlib
+        import tempfile
+        with self.assertRaises(ValueError):
+            ae.extra_lm("../evil")
+        name = "acestep-5Hz-lm-0.6B"
+        repo, rev, sums = ae.EXTRA_LMS[name]
+        hub = types.ModuleType("huggingface_hub")
+        with tempfile.TemporaryDirectory() as ck:
+            def dl(r, local_dir, revision, content=b"poids"):
+                os.makedirs(local_dir, exist_ok=True)
+                with open(os.path.join(local_dir, "model.safetensors"), "wb") as f:
+                    f.write(content)
+            hub.snapshot_download = mock.Mock(side_effect=dl)
+            with mock.patch.dict(sys.modules, {"huggingface_hub": hub}), mock.patch.object(ae, "log"):
+                with self.assertRaises(RuntimeError):  # empreinte différente : refusé
+                    ae.extra_lm(name, ck)
+                self.assertEqual(hub.snapshot_download.call_args.args, (repo,))
+                self.assertEqual(hub.snapshot_download.call_args.kwargs["revision"], rev)
+                good = {"model.safetensors": hashlib.sha256(b"poids").hexdigest()}
+                with mock.patch.dict(ae.EXTRA_LMS, {name: (repo, rev, good)}):
+                    self.assertEqual(ae.extra_lm(name, ck), name)
+                    # Cache Kaggle monté : pas de téléchargement, mêmes empreintes vérifiées.
+                    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as ck2:
+                        os.makedirs(os.path.join(src, name))
+                        with open(os.path.join(src, name, "model.safetensors"), "wb") as f:
+                            f.write(b"poids")
+                        hub.snapshot_download.reset_mock()
+                        with mock.patch.object(ae, "find_input_dir", return_value=os.path.join(src, name)):
+                            self.assertEqual(ae.extra_lm(name, ck2), name)
+                        hub.snapshot_download.assert_not_called()
+                        self.assertTrue(os.path.exists(os.path.join(ck2, name, "model.safetensors")))
+
+    def test_sans_gpu_aucune_candidate(self):
+        with self.assertRaises(ae.GenerationFailed):
+            self.run_standard(gpus=0, peaks={}, plan={0: "raise"})
+
+    @unittest.skipIf(torch is None, "torch absent")
+    def test_cpu_setup_tous_les_processeurs(self):
+        before = torch.get_num_threads()
+        self.addCleanup(torch.set_num_threads, before)
+        with mock.patch.dict(os.environ, {"VOCALIA_CPU_THREADS": "3"}):
+            os.environ.pop("ACESTEP_VAE_DECODE_CHUNK_SIZE", None)
+            self.assertEqual(song.cpu_setup(), {"threads": 3, "threads_default": before, "nproc": os.cpu_count(),
+                                                "vae_chunk": 512, "generation_timeout_s": 3 * 3600})
+            self.assertEqual(os.environ["ACESTEP_VAE_DECODE_CHUNK_SIZE"], "512")  # lu par ACE-Step au décodage
+            self.assertEqual(os.environ["ACESTEP_GENERATION_TIMEOUT"], "10800")  # lu par ACE-Step à l'import
+        with mock.patch.dict(os.environ, {"ACESTEP_VAE_DECODE_CHUNK_SIZE": "384"}):
+            self.assertEqual(song.cpu_setup(threads=2)["threads"], 2)
+            self.assertEqual(song.cpu_setup()["vae_chunk"], 384)  # réglage déjà fixé : gardé
+        self.assertNotIn("ACESTEP_VAE_DECODE_CHUNK_SIZE", os.environ)
+        self.assertNotIn("ACESTEP_GENERATION_TIMEOUT", os.environ)
+
+    @unittest.skipIf(torch is None, "torch absent")
+    def test_cpu_setup_delai_de_diffusion_deja_importe(self):
+        # Module d'ACE-Step déjà importé : sa constante (600 s, prévue pour un GPU bloqué) est remplacée aussi. Une
+        # chanson de 3 min sur CPU l'a dépassée (banc du 2026-12-06).
+        before = torch.get_num_threads()
+        self.addCleanup(torch.set_num_threads, before)
+        name = "acestep.core.generation.handler.generate_music_execute"
+        gme = types.ModuleType(name)
+        gme._DEFAULT_GENERATION_TIMEOUT = 600
+        with mock.patch.dict(sys.modules, {name: gme}), mock.patch.dict(os.environ, {}):
+            song.cpu_setup(threads=before)
+        self.assertEqual(gme._DEFAULT_GENERATION_TIMEOUT, 3 * 3600)
+
+    def test_pic_de_memoire_vive(self):
+        self.assertGreater(song.ram_peak_gib(), 0)
 
     def test_standard_song_vram_peak(self):
         # Pic remis à zéro à chaque appel : common.peak_vram_gb ne voit plus que la fin du dernier appel (11,81 Gio =

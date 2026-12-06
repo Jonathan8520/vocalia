@@ -67,6 +67,26 @@ export function quotaTooLow(quota, E) {
   return clipsLeft(leftS, E) === 0;
 }
 
+// Texte de la carte « Ta réserve de la semaine » (page d'aide). leftS : réserve GPU restante (s) ; songCpu : durées de
+// chanson faites sur CPU (SONG_CPU), qui ne puisent pas dans la réserve ; clips : clips qui partiraient encore
+// (clipsLeft) ; reset, when : remise à zéro (date, puis heure de départ d'un clip différé). Rien sur les clips tant
+// qu'ils sont fermés (clipsReady === false).
+export function reserveText({ leftS, est = {}, songCpu = {}, clipsReady, clips, reset, when }) {
+  const gpuSong = !songCpu?.standard ? 'standard' : !songCpu?.courte ? 'courte' : null;
+  const n = gpuSong ? Math.floor(leftS / (est[`song:${gpuSong}`] || (gpuSong === 'courte' ? 480 : 840))) : 0;
+  const songs = `<b>${n} chanson${n > 1 ? 's' : ''}${gpuSong === 'courte' ? ` courte${n > 1 ? 's' : ''}` : ''}</b>`;
+  const refill = `La réserve se remplit à nouveau ${esc(reset)}.`;
+  const clipsText = `<b>${clips} clip${clips > 1 ? 's' : ''}</b> de 3 minutes`;
+  const late = `Pour un clip, la réserve est trop juste cette semaine&nbsp;: un clip demandé maintenant partira tout seul ${esc(when || reset)}.`;
+  if (!gpuSong) {
+    const head = 'Les chansons ne puisent pas dans cette réserve&nbsp;: crée-en autant que tu veux.';
+    if (clipsReady === false) return `${head} ${refill}`;
+    return clips ? `${head} Il te reste de quoi faire environ ${clipsText}. ${refill}` : `${head} ${late} ${refill}`;
+  }
+  if (clipsReady === false) return `Il te reste de quoi faire environ ${songs}. ${refill}`;
+  return clips ? `Il te reste de quoi faire environ ${songs} ou ${clipsText}. ${refill}` : `Il te reste de quoi faire environ ${songs}. ${late}`;
+}
+
 // ---------- étapes ----------
 export const STAGES = ['Les images', 'L\'animation', 'Le montage'];
 const STEP_STAGE = { analyse: 0, storyboard: 0, images: 0, animation: 1, montage: 2, controles: 2 };

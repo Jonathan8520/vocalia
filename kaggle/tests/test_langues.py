@@ -258,6 +258,81 @@ class LyricsPrompt(unittest.TestCase):
         self.assertEqual(r["lyrics"], "[Verse]\nTon titre de gloire — pour toi\n-- la la")
 
 
+    def test_parse_indications_de_jeu(self):
+        # Réponse réelle de Ministral sur CPU (2026-12-06, description de test) : indications de jeu en tête, sur la
+        # même ligne qu'une balise inconnue, et refrain entre astérisques. Rien de tout cela ne doit être chanté.
+        raw = ("TITRE: Les Jours dorés\nMUSIQUE: ballade\nPAROLES:\n"
+               "[Tune] *(comme une mélodie de guitare douce)*\n\n[Tune] *(voix + guitare)]\n\n"
+               "[Tune] *(guitare seule, suspens)*\n\n[Tune] *(voix qui s’élève doucement)]*\n\n"
+               "[Verse 1]\nLe fil de la canne frôle l’eau claire,\nTes mains savent l’art des silences,\n\n"
+               "[Chorus]\n*Maintenant, c’est l’heure des jours dorés,*\n*T’es libre, mon ami.*\n")
+        r = lyrics.parse(raw)
+        self.assertEqual(r["lyrics"], "[Verse 1]\nLe fil de la canne frôle l’eau claire,\nTes mains savent l’art des "
+                                      "silences,\n\n[Chorus]\nMaintenant, c’est l’heure des jours dorés,\nT’es libre, mon ami.")
+        cases = {
+            "[Chorus]\nJoyeux anniversaire (bis)\nLa la la x2": "[Chorus]\nJoyeux anniversaire\nLa la la",
+            "[Chorus] Tous ensemble\n(x2)": "[Chorus]\nTous ensemble",
+            "[Intro]\n(guitare)\n\n[Verse]\n(oh oh) on chante\nViens (pour toi) danser":
+                "[Intro]\n\n[Verse]\n(oh oh) on chante\nViens (pour toi) danser",  # balise connue et chant gardés
+            "[Verse]\n_doucement_ la nuit\n…\n[Ambiance]\nla mer": "[Verse]\ndoucement la nuit\n[Ambiance]\nla mer",
+            "[Verse]\nאמא שלי (פזמון)\n(guitare)": "[Verse]\nאמא שלי (פזמון)",
+        }
+        for raw, want in cases.items():
+            self.assertEqual(lyrics.strip_directions(raw), want, raw)
+        r = lyrics.parse("TITRE: A\nMUSIQUE: b\nPAROLES:\n[Verse 1]\nאמא\nTRADUCTION:\n[Verse 1] *(voix douce)*\nMaman\n")
+        self.assertEqual(r["translation"], "[Verse 1]\nMaman")
+
+    def test_parentheses_chantees_gardees(self):
+        # Revue du 2026-12-06 : ACE-Step chante les parenthèses comme des chœurs. Une parenthèse n'est retirée que si
+        # tous ses mots sont des mots d'indication ; un écho qui contient « voix », « solo », « bis »... reste.
+        sung = ["Écoute mon cœur (parle-moi)", "Ta douceur me berce (ta voix)", "On se retrouve (d'accord)",
+                "Je t'attends (dans le silence)", "Cantiamo insieme (tutti insieme)", "Ti penso sempre (solo tu)",
+                "Il nostro amore (il tempo vola)", "Te quiero (solo para ti)", "Wir sehen uns (bis bald)",
+                "Watch the years (fade away)", "Une fois encore", "(oh oh) on chante"]
+        for line in sung:
+            self.assertEqual(lyrics.strip_directions("[Chorus]\n" + line), "[Chorus]\n" + line, line)
+        self.assertEqual(lyrics.strip_directions("[Chorus]\n(Chœurs : on t'aime, on t'aime)"),
+                         "[Chorus]\n(on t'aime, on t'aime)")  # étiquette retirée, chant gardé
+        r = lyrics.parse("TITRE: A\nMUSIQUE: b\nPAROLES:\n[Chorus]\nאמא שלי\n(הקול שלך)\n"
+                         "TRADUCTION:\n[Chorus]\nMa maman\n(ta voix)\n")
+        self.assertEqual(r["translation"], "[Chorus]\nMa maman\n(ta voix)")  # la traduction garde l'écho
+
+    def test_marques_de_repetition(self):
+        cases = {"Toujours près de moi (2 fois)": "Toujours près de moi", "(deux fois)": "", "(×2)": "",
+                 "Joyeux anniversaire X2": "Joyeux anniversaire", "x2": "", "×2": "", "Bis": "", "(Repeat)": "",
+                 "(Répéter)": "", "Le temps (2x)": "Le temps", "(Instrumental break)": "", "On chante (refrain)": "On chante"}
+        for line, want in cases.items():
+            self.assertEqual(lyrics.strip_directions("[Chorus]\n" + line), ("[Chorus]\n" + want).strip(), line)
+        self.assertEqual(lyrics.strip_directions("[Chorus] x2\nLa la"), "[Chorus]\nLa la")
+        # Balises de structure d'ACE-Step gardées même sans vers ; balise inconnue sans vers retirée.
+        self.assertEqual(lyrics.strip_directions("[Intro: Whistling]\n[Verse]\nLa la\n[Instrumental Break]\n[Tune]"),
+                         "[Intro: Whistling]\n[Verse]\nLa la\n[Instrumental Break]")
+
+    def test_phrases_et_expressions_protegees(self):
+        # Une phrase demandée par la mère, ou une expression annoncée, mise en écho reste mot pour mot.
+        self.assertEqual(lyrics.strip_directions("[Chorus]\nChaque soir (ta voix me berce)\nTu es là (bis)",
+                                                 keep=["Ta voix me berce"]),
+                         "[Chorus]\nChaque soir (ta voix me berce)\nTu es là")
+        # « (tutti) » n'a que des mots d'indication : gardé seulement parce que c'est l'expression annoncée.
+        r = lyrics.parse("TITRE: A\nMUSIQUE: b\nEXPRESSIONS: Tutti\nPAROLES:\n[Chorus]\nCantiamo (tutti)\nOtra (solo)")
+        self.assertEqual(r["lyrics"], "[Chorus]\nCantiamo (tutti)\nOtra")
+        self.assertEqual(r["expressions"], ["Tutti"])
+        r = lyrics.parse("TITRE: A\nMUSIQUE: b\nPAROLES:\n[Chorus]\nToi (silence)", keep=["silence"])
+        self.assertEqual(r["lyrics"], "[Chorus]\nToi (silence)")
+
+    def test_write_protege_les_phrases_demandees(self):
+        class Fake(lyrics.Ministral):
+            def __init__(self):
+                pass
+
+            def generate(self, system, user, temperature=0.8, max_new_tokens=900):
+                return "TITRE: A\nMUSIQUE: b\nPAROLES:\n[Chorus]\nChaque soir (doucement la musique)\nLa la (bis)", {}
+        r, _ = Fake().write({"language": "fr", "phrases": ["Doucement la musique", " "]})
+        self.assertEqual(r["lyrics"], "[Chorus]\nChaque soir (doucement la musique)\nLa la")
+        r, _ = Fake().write({"language": "fr"})
+        self.assertEqual(r["lyrics"], "[Chorus]\nChaque soir\nLa la")  # sans la demande : simple indication
+
+
 class FakeTranscriber:
     """Renvoie une transcription fixée selon la langue demandée (aucun modèle)."""
 

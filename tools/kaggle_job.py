@@ -11,7 +11,7 @@ Usage :
   python tools/kaggle_job.py quota
   python tools/kaggle_job.py run <dossier> --slug vocalia-sonde [--gpu] [--internet] [--source owner/kernel ...]
   python tools/kaggle_job.py status <slug>
-  python tools/kaggle_job.py output <slug> [--version N] [-p dossier]
+  python tools/kaggle_job.py output <slug> [-p dossier] [--pattern REGEX]   (REGEX : fichiers à télécharger, ex. "result\\.json")
   python tools/kaggle_job.py logs <slug>
 """
 import argparse
@@ -138,6 +138,8 @@ def main():
     o = sub.add_parser("output")
     o.add_argument("slug")
     o.add_argument("-p", "--path", default=".")
+    o.add_argument("--pattern", help="expression régulière : seuls les fichiers correspondants sont téléchargés "
+                                     "(moins de requêtes, utile quand Kaggle limite le débit)")
     l = sub.add_parser("logs")
     l.add_argument("slug")
     a = p.parse_args()
@@ -155,7 +157,8 @@ def main():
     elif a.cmd == "status":
         print(_kaggle(["kernels", "status", f"{whoami(env)}/{a.slug}"], env).stdout)
     elif a.cmd == "output":
-        print(_kaggle(["kernels", "output", f"{whoami(env)}/{a.slug}", "-p", a.path, "-o"], env).stdout)
+        extra = ["--file-pattern", a.pattern] if a.pattern else []
+        print(_kaggle(["kernels", "output", f"{whoami(env)}/{a.slug}", "-p", a.path, "-o", *extra], env).stdout)
     elif a.cmd == "logs":
         r = _kaggle(["kernels", "logs", f"{whoami(env)}/{a.slug}"], env, check=False)
         print(r.stdout[-20000:], r.stderr[-2000:])

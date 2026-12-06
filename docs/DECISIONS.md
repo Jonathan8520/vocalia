@@ -165,3 +165,84 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
   - **Jonathan peut écouter** et revenir sur ce choix sans redéployer de code : `PRON_HET = "r"` (ou une autre graphie) dans `worker/wrangler.toml`, puis `bash scripts/deploy.sh worker`.
 - **Fins de mots** : on garde `standard`. Le bras « fins » du banc n'a pas de mesure appariée. Le rappel Whisper d'une seule graine (0,58 « aucune », 0,49 « toutes », 0,48 « standard ») ne départage pas : entre deux graines, le témoin varie déjà de 0,55 à 0,67.
 - Cette décision remplace la règle de D13 « la valeur ne change qu'après écoute par Jonathan ». La mesure montre que la valeur provisoire « r » était la pire. Garder « r » en attendant une écoute aurait fait chanter un ר à la mère, contre la demande explicite de Jonathan (« pas Anouka, faut le ח »).
+
+## D19. Parolier : Ministral 3 8B, pas le LM d'ACE-Step (2026-12-06, M2)
+
+- **Retenu** : Ministral 3 8B Instruct pour écrire les paroles (déjà en production).
+- **Écarté** : le LM 1.7B d'ACE-Step en mode description. Mesure (RESULTS, « M2 : LM d'ACE-Step ») : 1 proposition sur 6 passe les contrôles automatiques, contre 4 sur 6 pour Ministral ; prénoms et détails ignorés ; un mot grossier dans une chanson pour enfant.
+- **Pourquoi** : la personnalisation (prénoms, souvenirs) est le cœur du site ; un parolier qui les ignore ou qui peut écrire un mot grossier pour un enfant n'est pas utilisable, même plus rapide (10 à 30 s au lieu de 30 à 50 s).
+- **Reste à comparer** : Qwen3-8B contre Ministral pour les chansons entièrement en hébreu (bancs en attente d'une T4), et Ministral sur CPU (llama.cpp, GGUF Q4_K_M) contre Ministral sur GPU, pour éviter la file d'attente des T4 (B5).
+
+## D20. Paroles écrites sur CPU (Ministral 3 8B en GGUF, llama.cpp) (2026-12-06, B5)
+
+- **Retenu** : les demandes de paroles tournent dans une session Kaggle **sans GPU** (`LYRICS_CPU = "1"` dans `worker/wrangler.toml`).
+  - Modèle : Ministral 3 8B Instruct en GGUF Q4_K_M officiel, lancé par llama-cpp-python. Mêmes consignes et mêmes contrôles qu'avant.
+  - Poids : cache `vocalia-poids-paroles-gguf`, à la révision et avec l'empreinte épinglées.
+  - Le Worker gère deux files qui ne s'attendent pas : GPU (`MAX_RUNNING`) et CPU (`MAX_RUNNING_CPU`).
+- **Pourquoi** :
+  - Sur GPU, chaque demande de paroles attendait une T4 : jusqu'à 4 h 55 mesurées (B5). Une session CPU démarre en quelques secondes, même quand les deux places GPU sont prises.
+  - Banc `vocalia-dev-paroles-cpu` : 5 propositions sur 6 passent les contrôles (4 sur 6 sur GPU), avec une qualité comparable à la lecture, à 3,4 jetons/s. Une demande prend environ 5 à 7 min au lieu de « 5 min + l'attente d'une T4 » (8 min 13 s mesurées ensuite du clic aux paroles, voir RESULTS).
+  - Les paroles ne consomment plus de quota GPU.
+  - Une seule attente de T4 par chanson au lieu de deux : la musique.
+- **Alternatives écartées** :
+  - Garder les paroles sur GPU : attente de plusieurs heures.
+  - Q8_0 (9 Go) : environ deux fois plus lent sur ce CPU limité par la mémoire, pour un gain de qualité non mesuré.
+  - Binaire officiel de llama.cpp : la roue précompilée (AVX2) suffit, le CPU de Kaggle n'a pas d'AVX-512.
+  - Le LM d'ACE-Step : écarté (D19).
+- **Limites** :
+  - Écriture environ 3,4 fois plus lente que sur GPU : une chanson entièrement en hébreu (jusqu'à 1 800 jetons) peut prendre 9 min par proposition. Délai du Worker relevé à 50 min pour les paroles sur CPU.
+  - La quantification Q4 peut coûter un peu de qualité : à surveiller sur les vraies demandes. Revenir au GPU : `LYRICS_CPU = "0"`, puis redéployer le Worker.
+- **Non concerné** : le storyboard des clips (Ministral sur GPU, dans la phase 1 du clip, qui a de toute façon besoin d'une T4).
+
+
+## D21. Chansons sur CPU, une candidate à la fois (2026-12-06, B5)
+
+- **Retenu** : les chansons **courtes** (environ 1 min), puis **standard** (environ 3 min, depuis 13:30 UTC) sont faites dans une session Kaggle **sans GPU** (`SONG_CPU = "courte,standard"` dans `worker/wrangler.toml`).
+  - ACE-Step 1.5 (DiT, LM 1.7B) et Whisper en float32 sur les 4 processeurs ; mêmes poids (`vocalia-poids-chanson`), mêmes contrôles, même résultat pour le site.
+  - Sur CPU, les candidates sont faites **une par une** : la seconde seulement si la première échoue aux contrôles (`song.generate_until_pass`). Sur GPU, rien ne change : 2 candidates, puis la meilleure.
+  - Estimation affichée (Worker, revue du 2026-12-06) : celle d'une candidate réussie du premier coup. Passé 1,15 fois ce temps, le site annonce une seconde candidate (« Un peu plus long que prévu… ») : durée totale multipliée par 1,6 pour 1 min de musique, 1,85 pour 3 min (le temps d'une candidate croît avec la durée, pas le temps fixe). L'estimation apprise ramène une session à deux candidates à une seule, et ignore une session dont la seconde a été tentée puis abandonnée.
+  - Le Worker garde une place CPU pour les paroles (`MAX_RUNNING_SONG_CPU`, défaut : `MAX_RUNNING_CPU − 1`) et annonce une attente honnête. Avec les chansons standard (une heure de session), `MAX_RUNNING_CPU = "3"` : deux chansons à la fois, plus les paroles. Kaggle a accepté 5 sessions CPU simultanées (mesuré). Son API de quota (`GetAcceleratorQuotaStatistics`) ne connaît que le GPU (30 h) et le TPU (20 h), et les nombreuses heures de CPU de la journée n'ont pas bougé le compteur GPU (2,55 h à 13:30 UTC).
+  - Mémoire vive (31 Go, tout en float32) : ACE-Step est libéré avant les paroles synchronisées, et Whisper avant une seconde candidate. Sans cela, la première chanson de test a été tuée (voir RESULTS, « Chanson sur CPU »).
+- **Pourquoi** :
+  - Banc `vocalia-dev-chanson-cpu` : 43 min pour 2 candidates, les deux réussies (rappel Whisper 0,67 et 0,42, dans la fourchette des chansons faites sur T4). Environ 18 min par candidate (19 avec la phase 1 du LM, refaite à chaque appel) plus ~7 à 8 min fixes : une à la fois donne ~27 min quand la première passe.
+  - Sur T4, la même chanson prend 8 min, mais une T4 se fait attendre 3 à 5 h ce week-end (B5). Une session CPU démarre tout de suite. Un résultat sûr en une demi-heure vaut mieux qu'un résultat incertain entre 10 min et 5 h.
+  - Aucun quota GPU consommé : les 30 h restent pour les clips.
+- **Alternatives écartées** :
+  - Lancer sur GPU et basculer sur CPU si l'attente est trop longue : une version en file ne s'annule pas par l'API et semble rester comptée si on la remplace (B4).
+  - Lancer les deux et garder la première arrivée : même problème, et gaspille une place GPU et du quota.
+  - LM 0.6B d'ACE-Step sur CPU (environ 3 fois plus rapide sur la phase 2) : qualité non mesurée, un poids de plus à mettre en cache. À essayer si les 27 min déçoivent.
+  - LM 1.7B quantifié en int8 (`quantize_dynamic`) : phase 2 2,3 fois plus rapide, mais 0 candidate réussie sur 5 (rappel 0,11 à 0,33) contre 3 sur 3 en float32 avec les mêmes graines (RESULTS). Écarté.
+  - Sans la phase 2 du LM (`thinking=False`) : ~8 min gagnées par candidate, rappel 0,37 et 0,29. Écarté.
+  - Regrouper les candidates dans un seul passage du LM (la voie PyTorch d'ACE-Step les traite l'une après l'autre) : demanderait de réécrire une partie de la génération d'ACE-Step. Écarté pour l'instant.
+- **Chansons standard (3 min)** : banc `vocalia-dev-chanson-cpu` v4, **61 min de session**, une candidate réussie du premier coup (rappel 0,88) ; ~1 h 50 avec une seconde. Sur T4 : ~14 min de calcul, mais 3 h à plus de 7 h d'attente de machine mesurées ce week-end (B5). **Passées sur CPU** (`SONG_CPU = "courte,standard"`) : environ 65 min du clic à la chanson, sans incertitude, et aucun quota GPU pris aux clips. Revenir en arrière : `SONG_CPU = "courte"`, puis redéployer le Worker.
+- **Revenir en arrière** : `SONG_CPU = ""`, puis redéployer le Worker.
+
+
+## D22. Chansons entièrement en hébreu : paroles par Gemma 4 sur CPU, avec une garde d'écriture (2026-12-06, M2)
+
+- **Retenu** : une chanson dont la langue est l'hébreu a ses paroles écrites par **Gemma 4 26B-A4B** instruit.
+  - Poids : GGUF Q4_0 QAT officiel de Google, 14,4 Go, Apache 2.0, non soumis à acceptation.
+  - Exécution : llama-cpp-python 0.3.38, dans une session Kaggle sans GPU (`LYRICS_CPU_HE_ENGINE = "gemma4-cpu"`).
+  - Cache : `vocalia-poids-paroles-gemma4` (`WEIGHTS_LYRICS_CPU_HE`), à la révision et avec l'empreinte épinglées.
+  - Mêmes consignes, mêmes contrôles et même format de sortie que Ministral.
+  - **Garde d'écriture** (`lyrics.ScriptGuard`, processeur de logits de llama.cpp) pendant l'écriture : aucune lettre ni latine ni hébraïque, et pas de lettre latine collée à un mot hébreu. Le contrôle `lyricsmetrics.stray_words` refuse ces mots s'il en passait un quand même.
+  - Tout le reste garde Ministral, y compris une chanson en français avec quelques mots d'hébreu : Ministral écrit mieux le français, et les mots hébreux y sont transcrits en lettres latines.
+- **Pourquoi** :
+  - Jury à l'aveugle (9 juges, 6 textes par modèle, voir RESULTS) :
+    - notes de 5,8 / 5,2 / 5,8 sur 10 (grammaire, naturel, fidélité), contre 2,3 / 1,8 / 2,2 pour Ministral ;
+    - meilleur texte 9 fois sur 9 ;
+    - la plupart des textes ne demandent qu'un ou deux mots corrigés.
+  - Plus rapide que Ministral sur le CPU de Kaggle : 4,7 jetons/s contre 2,7. C'est un mélange d'experts, avec ~4 milliards de paramètres actifs par jeton. Une chanson de 3 min s'écrit en 3 à 4 min.
+  - Son défaut principal, des mots dans une autre écriture (4 textes sur 6), est empêché à la source par la garde.
+- **Alternatives écartées** :
+  - **Ministral 3 8B** : fautes de genre, mots inventés, vers absurdes (deux jurys).
+  - **Qwen3-8B** : pire que Ministral (jury précédent).
+  - **DictaLM 3.0 24B** : spécialisé en hébreu, mais 24 milliards de paramètres actifs, trop lent sur CPU.
+  - **DictaLM 3.0 Nemotron 12B** : licence NVIDIA Open Model, moins simple que MIT ou Apache 2.0.
+  - **Gemma 4 sur GPU** : attente d'une T4 (B5), pour 3 à 4 min d'écriture sur CPU.
+  - **Interdire les jetons latins partout** : une chanson en hébreu garde ses balises de structure (`[Verse 1]`) et peut citer un prénom en lettres latines ; seule la lettre latine collée à un mot hébreu est interdite.
+- **Limites** :
+  - L'hébreu n'est pas encore impeccable. Le site le dit déjà et conseille de faire relire.
+  - La traduction française écrite en même temps que les paroles embellit. Elle est remplacée par une traduction littérale faite après coup (`lyrics.translate_literal`), meilleure 20 fois sur 20 au jury à l'aveugle (fidélité 7,6 contre 4,7, voir RESULTS). Celle d'origine reste en secours si la littérale n'a pas la forme attendue, même après un second essai.
+  - 14,4 Go à charger (~100 s), puis ~1 min de traduction : la demande prend ~11 min au lieu de ~7 (estimation à part, `lyrics:cpu:he`, apprise au fil des demandes).
+- **Revenir en arrière** : `LYRICS_CPU_HE_ENGINE = ""`, puis redéployer le Worker.

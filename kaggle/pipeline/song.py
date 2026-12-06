@@ -19,8 +19,10 @@ LM, et les n candidates sont générées en appels de taille <= k, avec des grai
 reproductibles à découpage identique (acestep_env.candidate_seeds). Chaque appel refait la phase 1 du LM (CoT) :
 langue devinée, bpm et tonalité s'ils manquent, légende réécrite ; meta.lm_language est donc lu sur la candidate
 retenue. En cas d'échec, meta.nan_first donne le premier sous-module non fini vu par la sonde d'acestep_env."""
+import gc
 import os
 import shutil
+import sys
 
 from . import acestep_env, lyricsync, styles
 from .audio_qa import Transcriber, encode_mp3, full_report
@@ -52,9 +54,18 @@ def run(job):
     job.result["meta"]["weights_source"] = src
     job.stop("poids")
     job.start("chargement_modeles")
-    dit, llm = acestep_env.load()
+    device = "cuda" if _gpus() else "cpu"
+    if device == "cpu":
+        job.result["meta"]["cpu"] = cpu_setup()
+    lm = "acestep-5Hz-lm-1.7B"
+    if p.get("lm_model"):  # banc d'essai seulement (le Worker ne l'envoie pas) : autre LM d'ACE-Step
+        lm = acestep_env.extra_lm(p["lm_model"])
+        job.result["meta"]["lm_model"] = lm
+    dit, llm = acestep_env.load(lm=lm, device=device)
+    if device == "cpu" and p.get("lm_quant") == "int8":  # banc d'essai seulement (le Worker ne l'envoie pas)
+        job.result["meta"]["cpu"]["lm_quant"] = acestep_env.quantize_lm(llm)
     job.stop("chargement_modeles")
-    log(gpu_report())
+    log(gpu_report() if device == "cuda" else f"Sans GPU : DiT, LM et Whisper sur CPU ({job.result['meta']['cpu']})")
 
     from acestep.inference import create_sample
 
@@ -95,27 +106,48 @@ def run(job):
 
     # Hébreu sans niqqud pour ACE-Step : le tokenizer Qwen3 découpe les points-voyelles en octets (sans effet ailleurs).
     kw = dict(caption=cap, lyrics=strip_niqqud(sung), vocal_language=language, duration=target, bpm=bpm,
-              keyscale=keyscale, inference_steps=8, shift=3.0, thinking=True)
+              keyscale=keyscale, inference_steps=8, shift=3.0, thinking=p.get("thinking") is not False)
+    # thinking=False (banc d'essai seulement) : le LM ne fait que la phase 1 (métadonnées), pas les codes audio ; le
+    # DiT compose seul à partir de la légende et des paroles. Plus rapide, qualité à juger à l'écoute.
     gen_dir = os.path.join(TMP, "gen")
-    job.start("generation_musique")
-    try:
-        audios = generate(job, dit, llm, kw, n, target, int(p.get("seed", -1)), gen_dir)
-    finally:
-        job.stop("generation_musique")
-    # Go (1e9), comme les autres jobs ; le GPU du DiT est corrigé des remises à zéro du pic faites à chaque appel.
-    job.result["meta"]["vram_pic_go"] = acestep_env.merge_peak_go(peak_vram_gb(), dit)
+    tr = None
 
-    job.start("controles")
-    tr = Transcriber(device="cuda:1" if _gpus() > 1 else "cuda:0")
-    job.result["meta"]["whisper_source"] = tr.source
-    reports = []
-    for a in audios:
-        r = full_report(a["path"], lyrics, tr, language=language, mix=mix, phrases=phrases)
+    def whisper():
+        # Chargé à la demande : au premier contrôle, puis de nouveau après drop_whisper (CPU).
+        nonlocal tr
+        if tr is None:
+            tr = Transcriber(device=("cuda:1" if _gpus() > 1 else "cuda:0") if device == "cuda" else "cpu")
+            job.result["meta"]["whisper_source"] = tr.source
+        return tr
+
+    def check(a):
+        r = full_report(a["path"], lyrics, whisper(), language=language, mix=mix, phrases=phrases)
         r["seed"] = (a.get("params") or {}).get("seed")
         r["lm_language"] = _lm_language(a)
-        reports.append(r)
         log("Contrôle :", r["verdict"], r.get("intelligibility"), r["signal"])
-    job.stop("controles")
+        return r
+
+    def drop_whisper():
+        # Sur CPU, avant une nouvelle candidate : Whisper (~3 Go en float32) n'attend pas à côté du DiT et du LM ; il
+        # est rechargé pour contrôler la suivante (quelques dizaines de secondes, seulement si la première a échoué).
+        nonlocal tr
+        tr = None
+        gc.collect()
+
+    if device == "cpu" and n > 1:
+        audios, reports = generate_until_pass(job, dit, llm, kw, n, target, int(p.get("seed", -1)), gen_dir, check,
+                                              before_next=drop_whisper, stop_on_pass=not p.get("all_candidates"))
+    else:
+        job.start("generation_musique")
+        try:
+            audios = generate(job, dit, llm, kw, n, target, int(p.get("seed", -1)), gen_dir)
+        finally:
+            job.stop("generation_musique")
+        # Go (1e9), comme les autres jobs ; le GPU du DiT est corrigé des remises à zéro du pic faites à chaque appel.
+        job.result["meta"]["vram_pic_go"] = acestep_env.merge_peak_go(peak_vram_gb(), dit)
+        job.start("controles")
+        reports = [check(a) for a in audios]
+        job.stop("controles")
 
     best = max(range(len(reports)), key=lambda i: (reports[i]["verdict"]["pass"],
                                                    (reports[i].get("intelligibility") or {}).get("recall") or 0))
@@ -124,12 +156,29 @@ def run(job):
     if reports[best]["lm_language"]:
         job.result["meta"]["lm_language"] = reports[best]["lm_language"]
         log("Langue devinée par le LM d'ACE-Step :", reports[best]["lm_language"], "| demandée :", language)
+    if device == "cpu":
+        # Musique faite (plus de candidate à générer) : ACE-Step libéré avant les paroles synchronisées, sinon la
+        # session CPU manque de mémoire vive (tuée le 2026-12-06). Sur GPU, Whisper a son propre GPU : rien à faire.
+        job.result["meta"]["cpu"]["ram_pic_gio_musique"] = ram_peak_gib()
+        job.result["meta"]["cpu"]["liberes"] = acestep_env.release(dit, llm)
+        job.save()  # si la session est tuée pendant la suite, ces mesures restent dans result.json (diagnostic)
     job.start("paroles_synchro")
+    try:
+        # Whisper a pu être libéré (drop_whisper) avant une seconde candidate qui n'a pas pu se faire : rechargé ici.
+        tr_sync, sync_err = whisper(), None
+    except Exception as e:  # la synchro est un plus : sans Whisper, paroles fixes, et la vraie cause dans qa
+        log("Whisper indisponible pour les paroles synchronisées :", repr(e)[:300])
+        tr_sync, sync_err = None, f"Whisper indisponible : {type(e).__name__}: {e}"[:300]
     # Vers numérotés sur le texte que voit la mère (song.lyrics = p["lyrics"]), pas sur sa version normalisée.
     display = p.get("lyrics") if isinstance(p.get("lyrics"), str) and p.get("lyrics").strip() else lyrics
-    timing, sync = sync_lyrics(tr, audios[best]["path"], display, language,
-                               sung=to_singing(display, language, mix, het=het, fin=fin, phrases=phrases))
+    if tr_sync is None:
+        timing, sync = None, {"error": sync_err, "seconds": 0.0}
+    else:
+        timing, sync = sync_lyrics(tr_sync, audios[best]["path"], display, language,
+                                   sung=to_singing(display, language, mix, het=het, fin=fin, phrases=phrases))
     job.stop("paroles_synchro")
+    if device == "cpu":
+        job.result["meta"]["cpu"]["ram_pic_gio"] = ram_peak_gib()  # pic de toute la session (Whisper compris)
     job.start("encodage_mp3")
     out = os.path.join(WORK, "chanson.mp3")
     encode_mp3(audios[best]["path"], out)
@@ -170,6 +219,56 @@ def generate(job, dit, llm, kw, n, duration_s, seed=-1, save_dir=None, api=None)
     return audios
 
 
+def generate_until_pass(job, dit, llm, kw, n, duration_s, seed, save_dir, check, before_next=None, stop_on_pass=True):
+    """Sans GPU (D21) : les n candidates une par une, chacune contrôlée (check) dès qu'elle est prête ; on s'arrête à
+    la première qui passe les contrôles. Sur CPU, une candidate coûte ~20 min pour 1 min de musique (LM, diffusion
+    et décodage proportionnels au nombre de candidates, mesuré) : la suivante ne sert que si la précédente échoue.
+    Mêmes graines que generate() (candidate_seeds), une par appel. Si un appel échoue alors qu'une candidate est déjà
+    prête, on la garde (comme generate_candidates). Renvoie (audios, reports) ; meta.batches cumule les appels
+    (detail, seeds, calls) avec sequential = True ; timings generation_musique et controles = sommes des passages.
+    before_next : appelé avant chaque candidate après la première (libérer de la mémoire).
+    stop_on_pass=False (banc d'essai, params.all_candidates) : les n candidates sont faites quoi qu'il arrive."""
+    meta, timings = job.result["meta"], job.result["timings"]
+    seeds = acestep_env.candidate_seeds(n, seed)
+    audios, reports, details, spent = [], [], [], {"generation_musique": 0.0, "controles": 0.0}
+    failed = None
+    try:
+        for i, s in enumerate(seeds):
+            if i and before_next:
+                before_next()
+            job.start("generation_musique")
+            meta.pop("batches", None)  # journal de cet appel seulement (ajouté à details ci-dessous)
+            try:
+                got = generate(job, dit, llm, kw, 1, duration_s, s, save_dir)
+            except acestep_env.GenerationFailed as e:
+                if not audios:
+                    raise
+                failed = f"{type(e).__name__}: {e}"[:300]
+                log("Candidate suivante impossible, on garde la précédente :", failed)
+                break
+            finally:
+                spent["generation_musique"] += job.stop("generation_musique")
+                details += (meta.get("batches") or {}).get("detail") or []
+            job.start("controles")
+            try:
+                for a in got:
+                    reports.append(check(a))
+                    audios.append(a)
+            finally:
+                spent["controles"] += job.stop("controles")
+            if stop_on_pass and any(r["verdict"]["pass"] for r in reports):
+                break
+    finally:
+        meta["batches"] = {**(meta.get("batches") or {}), "n": n, "calls": len(details), "planned_calls": n,
+                           "seeds": [x for d in details for x in d.get("seeds", [])], "detail": details,
+                           "sequential": True}
+        if failed:
+            meta["batches"]["stopped"] = failed
+        timings.update({k: round(v, 1) for k, v in spent.items() if k in timings})
+        job.save()  # le dernier save (fin des contrôles) précède ce cumul
+    return audios, reports
+
+
 def _lm_language(audio):
     """Langue devinée par la phase 1 du LM d'ACE-Step pour l'appel qui a produit cette candidate, ou None."""
     meta = audio.get("lm_metadata") if isinstance(audio, dict) else None
@@ -191,6 +290,48 @@ def sync_lyrics(tr, path, lyrics, language="fr", sung=None):
     det["seconds"] = round(time.time() - t0, 1)
     log("Paroles synchronisées :", "oui" if timing else "non", det)
     return timing, det
+
+
+# Décodage VAE sur CPU : ACE-Step y prend des fenêtres de 256 trames latentes avec 64 de recouvrement de chaque côté
+# (memory_utils._get_auto_decode_chunk_size, vae_decode_chunks) : 128 gardées par fenêtre, soit 1,94 à 1,99 fois le
+# calcul utile pour 60 à 240 s (536 s pour 2 candidates d'une minute, banc vocalia-dev-chanson-cpu). Fenêtres de 512 :
+# 1,26 à 1,32 fois (environ un tiers de décodage en moins) ; 1024 ne gagnerait que 0,2 de plus pour deux fois la
+# mémoire de travail, alors que la session CPU (31 Go) est déjà près de sa limite (session tuée le 2026-12-06).
+CPU_VAE_CHUNK = 512
+# Délai d'ACE-Step pour la diffusion (ACESTEP_GENERATION_TIMEOUT, lu à l'import de generate_music_execute ; 600 s par
+# défaut), prévu pour repérer un GPU bloqué. Sur CPU, la diffusion d'une chanson de 3 min le dépasse : banc
+# vocalia-dev-chanson-cpu v3 (2026-12-06), encore en cours après 573 s, puis échec « Music generation timed out ».
+# Sur CPU, le seul garde-fou utile est le délai de la session Kaggle (3 h pour une chanson sur CPU, Worker).
+CPU_GENERATION_TIMEOUT_S = 3 * 3600
+
+
+def cpu_setup(threads=None):
+    """Session Kaggle sans GPU : calcul en float32 (le bfloat16 est émulé sur ce CPU, ~400 fois plus lent, mesuré) sur
+    tous les processeurs (torch n'en prend par défaut que le nombre de cœurs physiques), fenêtres de décodage VAE plus
+    grandes (CPU_VAE_CHUNK, sauf ACESTEP_VAE_DECODE_CHUNK_SIZE déjà fixé), délai de diffusion d'ACE-Step relevé
+    (CPU_GENERATION_TIMEOUT_S). Renvoie ce qui est utilisé."""
+    import torch
+    before = torch.get_num_threads()
+    n = int(threads or os.environ.get("VOCALIA_CPU_THREADS") or os.cpu_count() or before)
+    torch.set_num_threads(n)
+    os.environ.setdefault("ACESTEP_VAE_DECODE_CHUNK_SIZE", str(CPU_VAE_CHUNK))
+    os.environ["ACESTEP_GENERATION_TIMEOUT"] = str(CPU_GENERATION_TIMEOUT_S)
+    # Module déjà importé (lu à l'import) : sa constante est relue à chaque génération, on la remplace aussi.
+    gme = sys.modules.get("acestep.core.generation.handler.generate_music_execute")
+    if gme is not None:
+        gme._DEFAULT_GENERATION_TIMEOUT = CPU_GENERATION_TIMEOUT_S
+    return {"threads": torch.get_num_threads(), "threads_default": before, "nproc": os.cpu_count(),
+            "vae_chunk": int(os.environ["ACESTEP_VAE_DECODE_CHUNK_SIZE"]),
+            "generation_timeout_s": CPU_GENERATION_TIMEOUT_S}
+
+
+def ram_peak_gib():
+    """Pic de mémoire vive du processus (ru_maxrss, en Kio sous Linux), en Gio ; None si illisible."""
+    try:
+        import resource
+        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024 ** 2, 2)
+    except Exception:
+        return None
 
 
 def _gpus():

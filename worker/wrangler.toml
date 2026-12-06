@@ -36,9 +36,32 @@ ALLOWED_ORIGINS = "https://jonathan8520.github.io,http://localhost:8080"
 PIPELINE_REPO = "Jonathan8520/vocalia"
 WEIGHTS_SONG = "vocalia-poids-chanson"
 WEIGHTS_LYRICS = "vocalia-poids-paroles"
+# Paroles écrites sur CPU (D20) : session Kaggle sans GPU, qui démarre sans attendre une T4 (docs/BLOCKERS.md, B5).
+# Ministral 3 8B en GGUF Q4_K_M (llama.cpp), poids dans WEIGHTS_LYRICS_CPU. "0" : retour aux paroles sur GPU.
+# MAX_RUNNING_CPU : sessions CPU simultanées (file à part de MAX_RUNNING, qui compte les sessions GPU).
+LYRICS_CPU = "1"
+WEIGHTS_LYRICS_CPU = "vocalia-poids-paroles-gguf"
+# Paroles entièrement en hébreu sur CPU (D22) : Gemma 4 26B-A4B (GGUF Q4_0 QAT officiel, 14,4 Go), poids dans
+# WEIGHTS_LYRICS_CPU_HE. Vide : Ministral, comme les autres langues (et comme le français avec quelques mots d'hébreu).
+LYRICS_CPU_HE_ENGINE = "gemma4-cpu"
+WEIGHTS_LYRICS_CPU_HE = "vocalia-poids-paroles-gemma4"
+MAX_RUNNING_CPU = "3"
+# Musique sur CPU (D21) : durées envoyées sur une session Kaggle sans GPU (« courte », « standard », séparées par des
+# virgules), qui démarre sans attendre une T4 mais calcule plus lentement. Vide : toutes les chansons sur GPU.
+# Mesuré le 2026-12-06 : chanson courte en ~29 min du clic à la chanson sur CPU (une candidate à la fois, la seconde
+# seulement si la première échoue aux contrôles), chanson standard en 61 min de session (une candidate, rappel 0,88),
+# contre 8 et ~14 min sur T4 mais 3 h à plus de 7 h d'attente de machine mesurées ce week-end (B5). Revenir aux
+# chansons standard sur GPU : "courte".
+SONG_CPU = "courte,standard"
+# Facultatif : SONG_CPU_LM, autre LM d'ACE-Step pour les chansons sur CPU (vide : le 1.7B ; à l'essai :
+# "acestep-5Hz-lm-0.6B", voir docs/RESULTS.md), poids en plus dans WEIGHTS_SONG_CPU_LM (sans cache : Hugging Face).
+WEIGHTS_SONG_CPU_LM = "vocalia-poids-chanson-lm06"
+# Facultatif : MAX_RUNNING_SONG_CPU, chansons sur CPU en même temps (défaut : MAX_RUNNING_CPU − 1, une place CPU
+# toujours gardée pour les paroles). MAX_RUNNING_CPU = 3 : deux chansons d'une heure à la fois, plus les paroles
+# (Kaggle a accepté 5 sessions CPU simultanées ; pas de quota d'heures CPU).
 # Clip en deux notebooks (CLIP_PHASES = "2") : phase 1 « images » (WEIGHTS_CLIP1), puis phase 2 « animation »
 # (WEIGHTS_CLIP2 + sortie de la phase 1). CLIP_PHASES = "1" : un seul notebook qui enchaîne tout (WEIGHTS_CLIP).
-# Une liste de phase vide retombe sur WEIGHTS_CLIP. vocalia-poids-clip-outils (Whisper, beat_this, RIFE) reste à créer.
+# Une liste de phase vide retombe sur WEIGHTS_CLIP. vocalia-poids-clip-outils : Whisper, beat_this, RIFE.
 CLIP_PHASES = "2"
 WEIGHTS_CLIP1 = "vocalia-poids-paroles,vocalia-poids-images,vocalia-poids-clip-outils"
 WEIGHTS_CLIP2 = "vocalia-poids-video-haut,vocalia-poids-video-bas,vocalia-poids-clip-outils"

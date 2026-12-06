@@ -51,6 +51,43 @@ def checkpoints():
     return ck, "huggingface"
 
 
+# Autres LM d'ACE-Step, pour les bancs seulement (option lm_model ; le Worker ne l'envoie pas) : dépôt Hugging Face,
+# révision épinglée, empreintes vérifiées après téléchargement. 0.6B : MIT, libre d'accès, 1,33 Go (bfloat16), vérifié
+# le 2026-12-06 (API Hugging Face ; ACE-Step/acestep-5Hz-lm-0.6B redirige vers ACE-Music).
+EXTRA_LMS = {
+    "acestep-5Hz-lm-0.6B": ("ACE-Music/acestep-5Hz-lm-0.6B", "148d8ea0225bdab342ee1ae3a354275ccd60ca80",
+                            {"model.safetensors": "5d92a60806e2e88c04de58ddc6dde93f2bc8f1336162b3ad5853886c9bcc6b82"}),
+}
+
+
+def extra_lm(name, ck=None):
+    """Prépare CODE_DIR/checkpoints/<name>, un LM de EXTRA_LMS : depuis le cache Kaggle (sortie du notebook de cache,
+    groupe cache.acestep_lm06, dossier au nom du LM) s'il est monté, sinon depuis Hugging Face (révision épinglée).
+    Empreintes vérifiées dans les deux cas. Renvoie son nom pour load(lm=...). Refuse tout autre nom."""
+    import hashlib
+    if name not in EXTRA_LMS:
+        raise ValueError(f"LM inconnu : {name!r}")
+    repo, rev, sums = EXTRA_LMS[name]
+    dst = os.path.join(ck or os.path.join(CODE_DIR, "checkpoints"), name)
+    cache = find_input_dir(name)
+    if cache:
+        log(f"LM {name} depuis le cache Kaggle :", cache)
+        if local_copy(cache, dst) == cache:
+            link_tree(cache, dst)
+    else:
+        from huggingface_hub import snapshot_download
+        log(f"LM {name} depuis Hugging Face ({repo}@{rev[:8]})")
+        snapshot_download(repo, local_dir=dst, revision=rev)
+    for f, want in sums.items():
+        h = hashlib.sha256()
+        with open(os.path.join(dst, f), "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+        if h.hexdigest() != want:
+            raise RuntimeError(f"Empreinte inattendue pour {name}/{f}")
+    return name
+
+
 def pre_ampere():
     """Carte d'avant Ampere (T4 : capacité 7.5) : pas de bfloat16 natif."""
     import torch
@@ -415,6 +452,60 @@ def _watch_decode(h, marks):
                 del h.tiled_decode
             except AttributeError:
                 pass
+
+
+# Modèles tenus par le gestionnaire du DiT d'ACE-Step (init_service_loader*.py, ca1e85f) : DiT, VAE, encodeur de texte.
+def quantize_lm(llm):
+    """LM d'ACE-Step sur CPU : couches linéaires quantifiées en int8 dynamique (poids int8, activations quantifiées à la
+    volée, calcul fbgemm). La phase 2 du LM (codes audio, un jeton à la fois) est limitée par la lecture des poids :
+    1,7 milliard de paramètres en float32 = ~7 Go lus par jeton. Mesuré en local (2026-12-06, 4 processeurs, couches de
+    la taille de Qwen3-1.7B, tête de 217 000 jetons) : 2,8 fois plus rapide par pas. Sans effet hors CPU.
+    Renvoie {"linears": nombre de couches quantifiées, "seconds"} ou None si rien n'est fait."""
+    import time
+    import torch
+    m = getattr(llm, "llm", None)
+    if m is None or not str(getattr(llm, "device", "cpu")).startswith("cpu"):
+        return None
+    n = sum(isinstance(x, torch.nn.Linear) for x in m.modules())
+    t0 = time.time()
+    torch.ao.quantization.quantize_dynamic(m, {torch.nn.Linear}, dtype=torch.qint8, inplace=True)
+    left = sum(isinstance(x, torch.nn.Linear) for x in m.modules())
+    out = {"linears": n - left, "seconds": round(time.time() - t0, 1)}
+    log("LM ACE-Step quantifié en int8 :", out)
+    return out
+
+
+DIT_PARTS = ("model", "vae", "text_encoder", "text_tokenizer", "silence_latent", "mlx_vae")
+
+
+def release(dit, llm):
+    """Libère les modèles d'ACE-Step (LM par LLMHandler.unload, puis DiT, VAE et encodeur de texte) quand la musique
+    est faite ; les audios déjà décodés ne sont pas touchés. Sur une session CPU (31 Go de mémoire vive, tout en
+    float32), les paroles synchronisées (Whisper qui garde ses attentions) ne tenaient plus à côté : session tuée
+    pendant « paroles_synchro » le 2026-12-06. Renvoie la liste de ce qui a été libéré. Ne lève jamais d'exception."""
+    import gc
+    freed = []
+    try:
+        if llm is not None and getattr(llm, "llm", None) is not None and hasattr(llm, "unload"):
+            llm.unload()
+            freed.append("lm")
+    except Exception as e:
+        log("Libération du LM d'ACE-Step impossible :", repr(e)[:300])
+    for name in DIT_PARTS:
+        if getattr(dit, name, None) is not None:
+            try:
+                setattr(dit, name, None)
+                freed.append(name)
+            except Exception as e:
+                log(f"Libération de {name} impossible :", repr(e)[:300])
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+    return freed
 
 
 def merge_peak_go(peaks, h):

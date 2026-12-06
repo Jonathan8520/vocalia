@@ -3,7 +3,7 @@ import { api, ApiError, login, session, upload } from './api.js';
 import { STYLES, VISUALS, clipSeconds, clock, cover, dateFr, esc, icon, iso, labelOf, lyricsHtml, minutes, morph, shortEta, smoothDetails, toast } from './ui.js';
 import { LANGUAGES, MAX_MIX_IDEAS, MIX_LANGUAGES, cleanLang, deLang, ideasFor, inferMix, langName, langSummary, mainDir, mixExpressionCount, phraseKey } from './langues.js';
 import { cleanTiming, syncLyrics } from './synchro.js';
-import { KEYS_FIRST, activeQueue, cap, cleanImportTitle, clipStage, clipsLeft, importLanguage, karaokeNote, karaokeOf, keyLabel, keysGridHtml, keysOf, lyricsHeader, quotaTooLow, readyAtOf, readyFr, stageBars, stagesHtml, startsFr } from './clip.js';
+import { KEYS_FIRST, activeQueue, cap, cleanImportTitle, clipStage, clipsLeft, reserveText, importLanguage, karaokeNote, karaokeOf, keyLabel, keysGridHtml, keysOf, lyricsHeader, quotaTooLow, readyAtOf, readyFr, stageBars, stagesHtml, startsFr } from './clip.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#vue');
@@ -13,6 +13,9 @@ let pollTimer = null;
 let lastFetch = 0;
 
 // ---------- Données ----------
+// Durée prévue de la musique (courte ou standard), dans la file qu'elle prendra (GPU, ou CPU avec SONG_CPU).
+const songEstimate = (duration) => state?.songEstimates?.[duration] || state?.estimates?.[`song:${duration}`] || 600;
+
 async function refresh(force = false) {
   if (!session.get()) return null;
   if (!force && state && Date.now() - lastFetch < 4000) return state;
@@ -381,7 +384,8 @@ function viewCreate() {
       ${nav()}`;
   } else if (d.step === 2) {
     const voice = (k, label, sub) => `<button class="choice" data-voice="${k}" aria-pressed="${d.voice === k}"><b>${label}</b><small>${sub}</small></button>`;
-    const dur = (k, label, sub) => `<button class="choice" data-duration="${k}" aria-pressed="${d.duration === k}"><b>${label}</b><small>${sub}</small></button>`;
+    // Durée de la musique, et le temps qu'elle met à se créer (estimation du Worker : CPU ou GPU selon SONG_CPU).
+    const dur = (k, label, sub) => `<button class="choice" data-duration="${k}" aria-pressed="${d.duration === k}"><b>${label}</b><small>${sub}</small><small>se crée en ${shortEta(songEstimate(k))}</small></button>`;
     body = `
       <p class="eyebrow">Étape 3 sur 5</p>
       <h2>Qui chante&nbsp;?</h2>
@@ -428,7 +432,7 @@ function viewCreate() {
         ${row('Langue', langSummary(d.language, d.mix))}
         ${row('Paroles', d.mode === 'perso' ? 'les tiennes' : phraseCount(d) ? `écrites par Vocalia, avec ${phraseCount(d) > 1 ? `tes ${phraseCount(d)} phrases` : 'ta phrase'}` : 'écrites par Vocalia')}
       </dl></div>
-      <p class="muted small" style="margin-top:14px">${d.mode === 'perso' ? 'Ta chanson sera prête dans ' + minutes((state?.estimates?.[`song:${d.duration}`]) || 600) + '.' : 'Les paroles arrivent dans ' + minutes(state?.estimates?.lyrics || 300) + '. Tu pourras les lire et les changer avant de créer la musique.'}</p>
+      <p class="muted small" style="margin-top:14px">${d.mode === 'perso' ? 'Ta chanson sera prête dans ' + minutes(songEstimate(d.duration)) + '.' : 'Les paroles arrivent dans ' + minutes(((d.language === 'he' && state?.lyricsEstimates?.he) || state?.lyricsEstimate || state?.estimates?.lyrics || 300) + 60) + '. Tu pourras les lire et les changer avant de créer la musique.'}</p>
       <div class="wizard-nav">
         <button class="btn btn-ghost" data-act="prev" aria-label="Étape précédente">${icon('back')}</button>
         <button class="btn btn-main" data-act="go">${icon('sparkle')} ${d.mode === 'perso' ? 'Créer ma chanson' : 'Écrire mes paroles'}</button>
@@ -598,24 +602,40 @@ function waitingBlock(c, job, what) {
       <div class="vinyl" style="--label:${color}"></div>
       <p class="eyebrow"><span class="bars"><i></i><i></i><i></i></span>${label}</p>
       ${late ? `<p class="eta">Bientôt</p>
-      <p class="muted">Ça prend plus longtemps que prévu&nbsp;: les machines de calcul gratuites sont très demandées en ce moment. ${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dès que possible.</p>` : `
+      <p class="muted">Ça prend plus longtemps que prévu${job.cpu ? '' : '&nbsp;: les machines de calcul gratuites sont très demandées en ce moment'}. ${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dès que possible.</p>` : `
       <p class="eta" data-eta="${Date.now() + remaining * 1000}">${shortEta(remaining)}</p>
-      <p class="muted">${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dans <span data-eta-text>${minutes(remaining)}</span>.</p>`}
+      <p class="muted">${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dans <span data-eta-text>${minutes(remaining)}</span>.</p>
+      ${job && job.second ? '<p class="muted small">Un peu plus long que prévu&nbsp;: Vocalia vérifie que les paroles s\'entendent bien et refait la musique si besoin.</p>' : ''}`}
       <div class="progress" aria-hidden="true"><span data-progress="${total}" style="width:${Math.min(97, Math.max(4, 100 * (1 - remaining / (total + (queued ? remaining : 0)))))}%"></span></div>
       <p class="muted small">Tu peux fermer cette page&nbsp;: tout est gardé dans «&nbsp;Mes créations&nbsp;».</p>
     </div>`;
 }
 
+function tickEta() {
+  const el = $('[data-eta]');
+  if (!el) return;
+  const left = (+el.dataset.eta - Date.now()) / 1000;
+  el.textContent = left > 30 ? shortEta(left) : 'presque fini…';
+  const t = $('[data-eta-text]');
+  if (t) t.textContent = left > 30 ? minutes(left) : 'quelques instants';
+}
+
 function liveEta() {
   clearInterval(current.timer);
-  current.timer = setInterval(() => {
-    const el = $('[data-eta]');
-    if (!el) return;
-    const left = (+el.dataset.eta - Date.now()) / 1000;
-    el.textContent = left > 30 ? shortEta(left) : 'presque fini…';
-    const t = $('[data-eta-text]');
-    if (t) t.textContent = left > 30 ? minutes(left) : 'quelques instants';
-  }, 15000);
+  current.timer = setInterval(tickEta, 15000);
+}
+
+// Page restée ouverte, sans redessin : le compte à rebours est recalé sur ce qu'annonce le Worker (une seconde
+// candidate sur CPU, une file qui avance), au lieu de rester sur l'heure calculée à l'ouverture.
+function syncEta(job) {
+  const el = $('[data-eta]');
+  if (!el || !job || job.late || job.remainingSeconds == null || !state) return;
+  const at = state.fetchedAt + job.remainingSeconds * 1000;
+  // 60 s : plancher du Worker pour une demande en cours pas encore en retard, pas une vraie estimation. Le compte à
+  // rebours local continue (« presque fini… ») au lieu de remonter à 1 min à chaque mise à jour (revue du 2026-12-06).
+  if (job.status === 'running' && job.remainingSeconds <= 60 && at > +el.dataset.eta) return;
+  el.dataset.eta = String(at);
+  tickEta();
 }
 
 function errorBlock(c) {
@@ -785,11 +805,18 @@ view.addEventListener('error', (e) => {
 }, true);
 
 // ---------- Page d'une chanson ----------
-// Traduction française écrite par le parolier pour une chanson chantée en hébreu : pour comprendre ce qui est chanté.
+// Traduction française d'une chanson chantée en hébreu, pour comprendre ce qui est chanté. Depuis D22, traduction
+// littérale faite après coup, vers par vers (translationKind 'litterale') ; « (?) » y marque un mot que le traducteur
+// n'a pas compris (souvent un mot faux). Sinon (secours, chansons d'avant D22) : traduction écrite avec les paroles,
+// qui embellit (jury du 2026-12-06), dite « approximative ». L'hébreu écrit par l'IA a des fautes : on le dit
+// simplement, avec le conseil de faire relire.
 function translationHtml(c, heading = 'h2') {
   if (!c.translation) return '';
+  const literal = c.translationKind === 'litterale';
+  const doubt = literal && /\(\?\)/.test(c.translation)
+    ? ' Un «&nbsp;(?)&nbsp;» marque un mot que la traduction n\'a pas compris&nbsp;: c\'est souvent un mot à corriger.' : '';
   return `<${heading}${heading === 'h2' ? ' style="margin-top:30px"' : ''}>Ce que ça veut dire</${heading}>
-    <p class="muted small">La traduction en français de ${c.status === 'ready' ? 'ta chanson' : 'ces paroles'}.</p>
+    <p class="muted small">${literal ? 'La traduction mot à mot' : 'La traduction en français'} de ${c.status === 'ready' ? 'ta chanson' : 'ces paroles'}. ${literal ? 'Elle peut être maladroite' : 'Elle peut être approximative'}, et l'hébreu peut contenir des fautes&nbsp;: si tu peux, fais relire les paroles par quelqu'un qui parle hébreu avant d'offrir la chanson.${doubt}</p>
     <div class="lyrics-sheet translation" dir="ltr" lang="fr">${lyricsHtml(c.translation)}</div>`;
 }
 
@@ -804,11 +831,13 @@ function viewSong(id, fromPoll = false) {
   if (fromPoll && playing && !playing.paused) return;
   if (!c) return render(`${songHeader()}<div class="empty"><h2>Chanson introuvable</h2><p class="muted">Elle a peut-être été supprimée.</p></div>`, `none-${id}`);
   const job = jobFor(c);
-  const key = `${c.id}-${c.status}-${c.updatedAt}-${job ? `${job.status}-${job.machine}-${job.waitingCapacity}` : ''}`;
+  const key = `${c.id}-${c.status}-${c.updatedAt}-${job ? `${job.status}-${job.machine}-${job.waitingCapacity}-${!!job.late}-${!!job.second}` : ''}`;
   const keep = fromPoll && playing && playing.currentTime > 0 ? { src: mediaPath(playing), t: playing.currentTime } : null;
   // Même contenu qu'avant (mise à jour automatique) : on ne redessine pas, on rafraîchit seulement les liens.
-  if (fromPoll && current.key === key) freshenMedia(c);
-  else {
+  if (fromPoll && current.key === key) {
+    freshenMedia(c);
+    syncEta(job);
+  } else {
     let html = songHeader(c);
 
     if (c.status === 'lyrics_pending') {
@@ -835,7 +864,7 @@ function viewSong(id, fromPoll = false) {
             <button class="btn btn-soft" data-act="new-lyrics">${icon('refresh')} D'autres paroles</button>
             <button class="btn btn-ghost" data-act="delete">${icon('trash')} Supprimer</button>
           </div>
-          <p class="muted small" style="text-align:center">La musique prendra ${minutes(state.estimates?.[`song:${c.request.duration}`] || 600)}.</p>
+          <p class="muted small" style="text-align:center">La musique prendra ${minutes(songEstimate(c.request.duration))}.</p>
         </div>`;
       render(html, key);
       const mark = () => { current.dirty = true; };
@@ -1383,7 +1412,8 @@ function itemHtml(c) {
 function viewLibrary(_, fromPoll = false) {
   const items = state ? state.creations : [];
   // Clips en cours : leur statut (plan, heure de fin) fait partie de la clé, la liste se met à jour quand il change.
-  const clipsNow = items.filter((c) => c.kind === 'clip' && c.status === 'pending').map(statusOf).join();
+  // Paroles et musique en cours : leur statut (« dans 12 min », « bientôt ») aussi, sinon il reste figé.
+  const clipsNow = items.filter((c) => c.status === 'pending' || c.status === 'lyrics_pending' || c.status === 'song_pending').map(statusOf).join();
   const key = `lib-${items.map((c) => c.id + c.status + c.updatedAt).join('|')}-${(state?.queue || []).map((q) => q.status + (q.waitingCapacity ? 'w' : '')).join()}-${clipsNow}`;
   if (fromPoll && current.key === key) return;
   const songs = items.filter((c) => c.kind === 'song');
@@ -1410,18 +1440,13 @@ function viewHelp(_, fromPoll = false) {
   let quota = '';
   if (q && q.totalHours) {
     const left = Math.max(0, q.totalHours - q.usedHours);
-    const songs = Math.floor((left * 3600) / (est['song:standard'] || 840));
     // Comme le Worker : un clip ne part que s'il reste assez pour lui et pour les chansons de la semaine.
     const clips = clipsLeft(left * 3600, clipSeconds(est, 180));
     const reset = q.refreshAt ? new Date(q.refreshAt).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) : 'samedi';
     const when = startsFr(state.quotaResetAt, Date.now());
     quota = `<div class="card"><h2>Ta réserve de la semaine</h2>
       <div class="meter" aria-hidden="true"><span style="width:${Math.min(100, (100 * left) / q.totalHours)}%"></span></div>
-      <p style="margin-top:12px">${state.clipsReady === false
-        ? `Il te reste de quoi faire environ <b>${songs} chanson${songs > 1 ? 's' : ''}</b>. La réserve se remplit à nouveau ${esc(reset)}.`
-        : clips
-        ? `Il te reste de quoi faire environ <b>${songs} chansons</b> ou <b>${clips} clip${clips > 1 ? 's' : ''}</b> de 3 minutes. La réserve se remplit à nouveau ${esc(reset)}.`
-        : `Il te reste de quoi faire environ <b>${songs} chanson${songs > 1 ? 's' : ''}</b>. Pour un clip, la réserve est trop juste cette semaine&nbsp;: un clip demandé maintenant partira tout seul ${esc(when || reset)}.`}</p></div>`;
+      <p style="margin-top:12px">${reserveText({ leftS: left * 3600, est, songCpu: state.songCpu, clipsReady: state.clipsReady, clips, reset, when })}</p></div>`;
   }
   // Les questions ouvertes restent ouvertes quand la page se met à jour toute seule.
   const opened = [...view.querySelectorAll('.faq details')].map((el) => el.open && !el.classList.contains('is-closing'));
@@ -1430,7 +1455,7 @@ function viewHelp(_, fromPoll = false) {
     <div class="stack">
       ${quota}
       <div class="faq">
-        <details open><summary>Créer une chanson</summary><p>Va dans «&nbsp;Créer&nbsp;», raconte en quelques mots pour qui et pour quelle occasion, choisis un style et une voix si tu veux. Vocalia écrit des paroles, tu les relis, tu peux les changer, puis la musique se crée. Une chanson prend ${minutes(est['song:standard'] || 840)}.</p></details>
+        <details open><summary>Créer une chanson</summary><p>Va dans «&nbsp;Créer&nbsp;», raconte en quelques mots pour qui et pour quelle occasion, choisis un style et une voix si tu veux. Vocalia écrit des paroles, tu les relis, tu peux les changer, puis la musique se crée. Une chanson courte prend ${minutes(songEstimate('courte'))}, une chanson normale ${minutes(songEstimate('standard'))}${state?.songCpu?.courte && state?.songCpu?.standard ? '' : ', plus parfois l\'attente d\'une machine de calcul quand elles sont très demandées'}.</p></details>
         <details><summary>Créer un clip vidéo</summary><p>Depuis une chanson terminée, appuie sur «&nbsp;Créer le clip vidéo&nbsp;». Choisis le style des images et le format (vertical pour WhatsApp). Un clip demande beaucoup de calcul&nbsp;: compte ${minutes(clipSeconds(est, 180))} pour une chanson de 3 minutes.</p></details>
         <details><summary>Suivre un clip en cours</summary>
           <p>Un clip se fait en trois étapes&nbsp;: les images, l'animation, puis le montage. La page du clip te dit où il en est (par exemple «&nbsp;Plan 12 sur 31&nbsp;») et à quelle heure il sera prêt.</p>
@@ -1444,6 +1469,7 @@ function viewHelp(_, fromPoll = false) {
         <details><summary>Faire un clip avec ma propre chanson</summary><p>Dans «&nbsp;Créer&nbsp;», touche «&nbsp;Tu as déjà une chanson&nbsp;?&nbsp;», choisis ton fichier MP3 sur le téléphone, puis le style des images. Si tu as les paroles, colle-les dans «&nbsp;Les paroles, si tu les as&nbsp;»&nbsp;: le clip pourra les afficher au bon moment. La chanson est envoyée dans ton espace privé et le clip arrive quelques heures plus tard.</p></details>
         <details><summary>Chanter en hébreu ou mélanger les langues</summary>
           <p>À l'étape «&nbsp;Qui chante&nbsp;?&nbsp;», touche «&nbsp;Langue de la chanson&nbsp;». Tu peux faire chanter toute la chanson en hébreu, ou bien garder le français et glisser juste quelques mots d'une autre langue.</p>
+          <p>Une chanson entièrement en hébreu reste un essai&nbsp;: Vocalia écrit l'hébreu moins bien que le français, et sa traduction peut être approximative. Fais relire les paroles par quelqu'un qui parle hébreu avant d'offrir la chanson. Les quelques mots d'hébreu glissés dans une chanson française, eux, viennent d'une liste vérifiée.</p>
           <p>Le plus simple&nbsp;: écris-le dans ta description, par exemple «&nbsp;une chanson sur Hanouka avec quelques mots d'hébreu&nbsp;». La chanson reste en français, avec quelques petites expressions (trois au plus) choisies selon le thème («&nbsp;'Hag 'Hanouka saméa'h&nbsp;» pour Hanouka, «&nbsp;Chana tova&nbsp;» pour Roch Hachana, «&nbsp;Mazal tov&nbsp;» pour un mariage…).</p>
           <p>Vocalia te propose aussi des idées d'expressions, avec leur sens&nbsp;: touche celles qui te plaisent, elles s'ajoutent aux phrases que tu aimerais entendre. Dans les paroles, les mots hébreux gardent leur écriture habituelle ('Hanouka, lé'haïm)&nbsp;; Vocalia explique à la voix comment les prononcer, avec le «&nbsp;'h&nbsp;» qui vient de la gorge.</p>
           <p>C'est tout nouveau&nbsp;: écoute bien le résultat. Si un mot n'est pas bien prononcé, crée une nouvelle chanson ou préviens Jonathan.</p></details>

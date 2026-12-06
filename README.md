@@ -24,7 +24,7 @@ Téléphone ──► Site statique (GitHub Pages, branche gh-pages = dossier si
                  │  API Kaggle
                  ▼
              Notebooks Kaggle privés du compte de ta mère (dossier kaggle/, GPU T4 x2)
-               · paroles (Ministral 3 8B), chanson (ACE-Step 1.5), contrôles (Whisper)
+               · paroles (Ministral 3 8B ; Gemma 4 26B-A4B pour l'hébreu) et chanson (ACE-Step 1.5) sur CPU, contrôles (Whisper)
                · clip : images clés (FLUX.2 klein), animation (Wan 2.2 + LoRA 4 étapes), montage
 ```
 
@@ -56,7 +56,25 @@ Prérequis : Node.js 20+, Python 3, un compte Cloudflare (gratuit, sans carte) e
    openssl rand -base64 32 | npx wrangler secret put SESSION_SECRET
    printf '%s' 'le mot de passe' | node scripts/hash-password.mjs | npx wrangler secret put SITE_PASSWORD_HASH
    ```
-3. **Notebooks de cache des poids** (une fois, sans GPU, quelques minutes chacun) : voir `kaggle/pipeline/cache.py` et `tools/kaggle_job.py`. Les noms de ces notebooks sont dans les variables `WEIGHTS_*` de `worker/wrangler.toml`.
+3. **Notebooks de cache des poids** (une fois, sans GPU, quelques minutes chacun) : chaque notebook télécharge des groupes de poids de `kaggle/pipeline/cache.py` et vérifie leurs empreintes ; les notebooks suivants les lisent dans sa sortie au lieu de tout retélécharger. Les noms sont ceux des variables `WEIGHTS_*` de `worker/wrangler.toml` :
+
+   | Notebook | Groupes | Pour |
+   |---|---|---|
+   | `vocalia-poids-chanson` | `acestep`, `whisper` | musique et contrôles |
+   | `vocalia-poids-paroles` | `ministral` | paroles sur GPU, storyboard du clip |
+   | `vocalia-poids-paroles-gguf` | `ministral_gguf` | paroles sur CPU |
+   | `vocalia-poids-paroles-gemma4` | `gemma4_gguf` | paroles entièrement en hébreu |
+   | `vocalia-poids-images` | `images` | images clés du clip |
+   | `vocalia-poids-video-haut`, `vocalia-poids-video-bas` | `video_high`, `video_low` | animation |
+   | `vocalia-poids-clip-outils` | `clip_outils` | Whisper, rythme, fluidité du clip |
+   | `vocalia-poids-chanson-lm06` (facultatif) | `acestep_lm06` | réglage `SONG_CPU_LM` |
+
+   Par exemple :
+   ```bash
+   echo '{"type":"warmup","id":"cache-chanson","groups":["acestep","whisper"]}' > cache.json
+   python3 tools/make_job.py cache.json job-cache/
+   VOCALIA_KAGGLE_TOKEN=… python3 tools/kaggle_job.py run job-cache --slug vocalia-poids-chanson --internet
+   ```
 4. **Déploiement** : `bash scripts/deploy.sh` (tests, Worker, proxy Pages, site). Le Worker indique au notebook Kaggle de télécharger le code du pipeline au commit déployé : pousse tes commits avant de déployer.
 5. **GitHub Pages** : Settings → Pages → Source = branche `gh-pages`, dossier `/`.
 
@@ -76,9 +94,10 @@ Pour déconnecter tous les appareils déjà connectés, augmente aussi `SESSION_
 
 ## Limites
 
-- **GPU** : 30 h par semaine sur Kaggle, remises à zéro le samedi à 00:00 UTC. Mesuré une fois la machine obtenue : paroles en ~5 min, chanson courte (1 min) en ~8 min ; un clip de 3 min est estimé à ~3 h 15 de GPU (voir docs/RESULTS.md). Le site affiche ce qui reste du quota.
-- **Deux générations à la fois au plus** (limite de Kaggle) : les suivantes attendent leur tour, automatiquement.
-- **File d'attente de Kaggle** : les machines gratuites sont partagées ; aux heures chargées (surtout le samedi, quand les quotas de tout le monde repartent à zéro), une génération peut attendre plusieurs heures avant de démarrer (3 à 4 h mesurées, voir docs/BLOCKERS.md, B5). Le site l'affiche (« En attente d'une machine ») et la demande part toute seule dès qu'une machine se libère ; inutile de garder la page ouverte.
+- **Paroles et chansons sans GPU** (sessions Kaggle CPU, qui démarrent tout de suite et ne comptent pas dans le quota) : paroles en ~8 min du clic (12 min pour une chanson entièrement en hébreu, D22), chanson courte en ~30 min, chanson standard en ~65 min (61 min de calcul mesurées), un peu plus quand la première musique ne passe pas les contrôles et qu'il faut la refaire (D20, D21 ; réglage `SONG_CPU` dans `worker/wrangler.toml`).
+- **GPU** : 30 h par semaine sur Kaggle, remises à zéro le samedi à 00:00 UTC, pour les clips : un clip de 3 min est estimé à ~3 h 15 de GPU (voir docs/RESULTS.md). Le site affiche ce qui reste du quota.
+- **Deux générations sur GPU à la fois au plus** (limite de Kaggle), et à côté deux chansons et des paroles sur CPU (`MAX_RUNNING_CPU`). Les suivantes attendent leur tour, automatiquement.
+- **File d'attente de Kaggle** (GPU seulement, donc les clips) : les machines gratuites sont partagées ; aux heures chargées (surtout le samedi, quand les quotas de tout le monde repartent à zéro), une génération peut attendre plusieurs heures avant de démarrer (3 h à plus de 7 h mesurées ce week-end, voir docs/BLOCKERS.md, B5). Le site l'affiche (« En attente d'une machine ») et la demande part toute seule dès qu'une machine se libère ; inutile de garder la page ouverte.
 - **Imports** : MP3, M4A, WAV, OGG… jusqu'à 30 Mo et 8 minutes par fichier, 3 Go au total.
 - **Cloudflare gratuit** : 100 000 requêtes par jour, largement assez pour une personne.
 
