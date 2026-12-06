@@ -420,6 +420,11 @@ But : savoir si une partie du travail peut éviter la file d'attente des T4 (B5)
   - attentes de 3 h à près de 5 h avant qu'une T4 démarre (B5) ; atténuées pour les paroles et les chansons courtes, désormais sur CPU (D20, D21) ;
   - session fantôme (B4) ;
   - chanson standard de test du site : sa musique attend une T4 depuis 08:36 UTC (plus de 4 h 30 à 13:08) ; les suivantes passent sur CPU.
+- **Pause du 2026-12-06 vers 17:00 UTC** (demandée par Jonathan, quota de Claude épuisé). Tout le code est commité, poussé et déployé (Worker et site, avancement des chansons compris). En cours ou à reprendre :
+  - **LM 0.6B pour les chansons sur CPU** : 9 réussites sur 9 de chaque côté, même intelligibilité, −29 % de temps ; cache `vocalia-poids-chanson-lm06` prêt, réglage `SONG_CPU_LM` désactivé. Il reste à juger la musicalité (évaluation automatique Audiobox Aesthetics, licence CC-BY 4.0, et mesures de rythme et de structure, interrompue avant sa conclusion), puis décider.
+  - **Boucle de Whisper sur l'hébreu chanté** : piste trouvée, pas encore appliquée. Interdire la répétition de 8 mots (`no_repeat_ngram_size=8`) supprime la boucle (rappel 0,12 → 0,51 sur la chanson en hébreu) sans changer le français ; le décodage glouton est deux fois plus rapide mais perd des mots sur un morceau français.
+  - **Chanson courte de test f6amuua2kk** lancée depuis le site à 16:48 UTC, pour vérifier l'avancement en production (étapes affichées).
+  - Clip M4 (`vocalia-dev-clip`) et chanson de 3 min de test sur GPU toujours en attente d'une T4.
 - **Prochaine étape** :
   1. analyser le clip M4 (contrôles, planches de vignettes, temps) ;
   2. première vraie chanson standard sur CPU depuis le site (temps du clic à la chanson) ;
