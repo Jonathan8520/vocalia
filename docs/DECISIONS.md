@@ -102,3 +102,27 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
 - **Retenu** : au début de chaque job, les dossiers de poids trouvés dans `/kaggle/input` (sorties des notebooks de cache) sont copiés sur le disque local (`/tmp/vocalia/…`, ou les dossiers de modèles de ComfyUI) par gros blocs lus en parallèle, puis chargés depuis la copie. Désactivable avec `VOCALIA_LOCAL_COPY=0`.
 - **Raison** : mesuré (docs/RESULTS.md, M1 v3 et sonde de lecture) : l'entrée montée est un montage gcsfuse ; safetensors et GGUF la lisent par mmap, en lecture dispersée (~2 Mo/s équivalent, 25 min pour charger ACE-Step). En lecture séquentielle, le même montage donne 140 à 180 Mo/s.
 - **Alternatives écartées** : liens symboliques vers le cache (trop lent, voir ci-dessus) ; retélécharger depuis Hugging Face à chaque job (plus rapide, ~280 Mo/s, mais dépend d'un service extérieur à chaque chanson et contredit la consigne « téléchargés une seule fois ») ; Dataset Kaggle privé (même montage, même lenteur attendue).
+
+## D15. Suites d'un clip : 2 automatiques, 6 au plus avec « Réessayer » (2026-12-06, revue du Worker)
+
+- **Écart avec le plan du clip** (CLIP_PIPELINE 4.7.5 et annexe B : « au plus 2 suites par clip ») : le Worker lance **au plus 2 suites automatiques** (`MAX_AUTO_SUITES`) quand une session s'arrête avec des plans sauvegardés (`partial: true`). Ensuite le clip passe en erreur avec le message « ce qui est fait est gardé ». Chaque « Réessayer » de la mère remet le compteur automatique à zéro et peut lancer une suite de plus, jusqu'à **6 suites au total** (`MAX_SUITES`), plus la phase 1 et la phase 2 ; chaque session reste plafonnée par `deadline_s` (9 h au plus).
+- **Garde-fous** : une suite automatique ne demande que 1,25 × le travail restant (plans de `todo` × rythme mesuré + 25 min fixes + post-production), sans la réserve de 2 h, et son échéance est ramenée à ce travail ; un « Réessayer » passe le garde-fou complet (1,25 × reste + 2 h de réserve), relu avant chaque lancement. Un clip ne peut donc pas vider le quota de la semaine sans qu'elle ait cliqué plusieurs fois, et jamais en entamant la réserve.
+- **Au-delà de 6 suites** : « Réessayer » repart de la phase 2 (images gardées, nouvelle graine) et le site ne promet plus de garder les plans faits (message d'erreur ordinaire).
+- **Raison** : refuser toute reprise après 2 suites forcerait la mère à tout recommencer (plusieurs heures de quota perdues) pour un clip presque fini, par exemple après des coupures passagères de Kaggle. Le quota reste protégé par le garde-fou, pas par le nombre de suites.
+- **Alternative écartée** : `MAX_SUITES = 2` plus une seule manuelle, comme le plan. Plus simple, mais elle jette du travail déjà payé en quota. À revoir si les mesures montrent des suites en boucle (le compteur `c.suites` et le temps cumulé `c.spentS` sont gardés sur le clip).
+
+## D15. Animation : Wan 2.2 Lightning en Q4_K_M confirmé, pas de modèle de repli (2026-12-06)
+
+- **Retenu** : Wan 2.2 I2V A14B en GGUF Q4_K_M avec le LoRA lightx2v en 4 étapes, en 832×480 (16:9) et 81 images à 16 i/s, un plan par T4. Les alternatives de la section 5 ne sont pas évaluées pour l'instant.
+- **Raison** (mesuré, docs/RESULTS.md, M3) :
+  - 849 s par plan ; 823 s pour deux plans en parallèle ;
+  - les 3 plans passent les contrôles automatiques ;
+  - les vignettes montrent de vrais mouvements cohérents (souffler des bougies, s'enlacer, saluer) et la référence d'image garde le même personnage.
+  - Un clip de 3 minutes est estimé à environ 3 h 15 avec la réutilisation des refrains, sous l'objectif de 4 h.
+- **Alternatives gardées en réserve** :
+  - FastWan2.2-TI2V-5B (3 étapes) ;
+  - LTX-Video 2B distillé.
+  - On ne les essaie que si la mesure du clip complet (M5) dépasse l'objectif ou si Jonathan juge la qualité insuffisante sur les planches.
+- **Marge de mémoire** : 14,5 Go de VRAM sur 15 et 26 Go de RAM sur 31 en parallèle.
+  - Aucun autre modèle ne tourne pendant les plans : Whisper, RIFE et l'agrandissement passent avant ou après.
+  - Le 720p natif est exclu sur T4 ; l'agrandissement se fait après coup, s'il tient dans le budget de temps.
