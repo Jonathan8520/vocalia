@@ -19,6 +19,8 @@ Toutes les exécutions sont en mode batch (nouvelle version qui s'arrête à la 
 | 2026-12-06 | vocalia-dev-paroles-acestep (v1) | T4 x2 | 403 s (file d'attente : ~4 min, de 08:25 à 08:29 UTC) | ~0,11 h | M2 : LM d'ACE-Step (1.7B, mode description) sur les 3 descriptions du banc Ministral | **Écarté** : 1 essai sur 6 passe (voir « M2 : LM d'ACE-Step » ci-dessous) |
 | 2026-12-06 | vocalia-dev-paroles-cpu (v1) | **sans GPU** (CPU, 4 processeurs) | 994 s (démarrage immédiat à 08:37 UTC) | 0 h GPU | M2 et B5 : Ministral 3 8B en GGUF Q4_K_M (llama.cpp) sur CPU, même banc que la version GPU | **OK** : 5 sur 6 passent, 3,4 jetons/s ; retenu pour les paroles (D20) |
 | 2026-12-06 | vocalia-c-… (paroles sur CPU, lancé par le Worker déployé avec LYRICS_CPU = 1) | **sans GPU** | 263 s de session ; **8 min 13 s** du clic aux paroles prêtes (09:20:38 → 09:28:51 UTC) | 0 h GPU | D20 en production : description de test (départ à la retraite) | **OK** après correctif : 2e essai accepté ; indications de jeu dans les paroles, corrigées par `strip_directions` (voir « Paroles sur CPU ») |
+| 2026-12-06 | vocalia-c-… (chanson courte de test sur CPU, lancée depuis le site, SONG_CPU = courte) | **sans GPU** | v1 : 1 486 s puis **session tuée** (manque de mémoire vive) ; v2 (« Réessayer » après correctif) : 1 644 s, **28 min 47 s** du clic à « prête » (10:56:58 → 11:25:45 UTC) | 0 h GPU | D21 en production | **OK** après correctif : rappel Whisper 0,94, paroles synchronisées 8 vers sur 8 (voir « Chanson sur CPU ») |
+| 2026-12-06 | vocalia-dev-paroles-he-qwen3-cpu (v1) | **sans GPU** | 1 756 s (démarrage immédiat à 10:31 UTC) | 0 h GPU | M2 : Qwen3-8B GGUF sur CPU, chansons en hébreu, même banc que Ministral | Contrôles 6 sur 6, mais écarté par le jury à l'aveugle (voir « Hébreu : Qwen3 contre Ministral ») |
 | 2026-12-06 | vocalia-dev-paroles-he-cpu (v1) | **sans GPU** | 1 947 s (démarrage immédiat vers 09:35 UTC) | 0 h GPU | M2 : chansons entièrement en hébreu, Ministral 3 8B GGUF sur CPU, 3 descriptions × 2 essais | Contrôles : 1 sur 6, puis 4 sur 6 après correction du seuil des vers longs ; hébreu faible à la lecture (voir « Paroles sur CPU : mélange et hébreu ») |
 | 2026-12-06 | vocalia-dev-paroles-mix-cpu (v1) | **sans GPU** | 709 s (démarrage immédiat vers 09:35 UTC) | 0 h GPU | Quelques mots d'hébreu dans une chanson française, sur CPU, 2 descriptions × 2 essais | 3 bons sur 4 ; le 4e (vers en anglais) est désormais refusé par les contrôles |
 | 2026-12-06 | vocalia-dev-chanson-cpu (v1) | **sans GPU** (4 processeurs) | 2 603 s dans le notebook (09:30 → 10:15 UTC, démarrage immédiat) | 0 h GPU | D21 : chanson courte (60 s, 2 candidates) avec ACE-Step en float32 sur CPU | **OK** : les deux candidates passent les contrôles ; 43 min (voir « Chanson sur CPU ») |
@@ -234,7 +236,12 @@ Notebook `vocalia-dev-chanson-cpu` (v1), **sans GPU**, chanson courte (60 s), pa
   - **Une seule candidate**, contrôles réussis, donc pas de seconde : musique en 994 s, dont LM 537 s (phase 1 : 100 s, phase 2 : 437 s), diffusion 184 s (23 s par étape) et VAE 256 s. Contrôles : 207 s, chargement de Whisper compris.
   - Puis **« Killed » pendant les paroles synchronisées**, 25 min après le départ. Whisper y garde toutes ses attentions (environ 2,9 Go par fenêtre en float16, le double en float32), alors que le DiT, le LM, l'encodeur de texte et le VAE d'ACE-Step (environ 20 Go en float32) étaient encore chargés. Le banc, lui, était passé de justesse.
   - **Correctifs** : ACE-Step est libéré (`acestep_env.release`) dès que la musique est faite, avant les paroles synchronisées. Whisper est libéré avant une seconde candidate éventuelle, puis rechargé. Fenêtres VAE de 512 au lieu de 1024.
-  - Temps de bout en bout attendu : environ 27 min (25 min de session plus le lancement).
+  - **Second essai (« Réessayer », code au commit `ac09a68`) : réussi.**
+    - **28 min 47 s** du clic à « prête » (10:56:58 → 11:25:45 UTC), sans attente de machine. Session : 1 644 s.
+    - Une seule candidate, réussie du premier coup : musique 1 056 s, dont LM 654 s (phase 1 : 102 s, phase 2 : 553 s), diffusion 188 s et VAE 195 s (256 s avant avec des fenêtres de 256, soit −24 %). Contrôles : 182 s, paroles synchronisées : 168 s.
+    - **Pic de mémoire vive : 25,3 Gio**, atteint pendant la musique et les contrôles, sur environ 29 Gio disponibles. Après libération d'ACE-Step, les paroles synchronisées restent en dessous.
+    - **Qualité** : rappel Whisper 0,94 (WER 0,17), silence 4,7 %, crête −1,3 dBFS ; paroles synchronisées 8 vers sur 8, confiance 0,93.
+    - Estimation apprise par le Worker pour `song:courte:cpu` : 1 770 s. La création de test a été supprimée ensuite.
 - **Chanson standard (3 min) sur CPU** : banc `vocalia-dev-chanson-cpu` (v2) lancé à 10:19 UTC avec une candidate à la fois. Résultat ci-dessous dès qu'il est connu.
 
 ## Caches de poids (sessions sans GPU, hors quota GPU)
@@ -290,11 +297,11 @@ But : savoir si une partie du travail peut éviter la file d'attente des T4 (B5)
   - M2 : Ministral reste le parolier. Le LM d'ACE-Step est écarté (D19, 1 proposition sur 6 passe les contrôles). Depuis D20, les paroles sont écrites sur CPU (GGUF Q4_K_M, llama.cpp ; 5 sur 6 au banc) sans attendre de T4. Mélange de langues sur CPU : 3 bons sur 4, le défaut restant (vers en anglais) est maintenant refusé. Hébreu complet sur CPU : 4 sur 6 après correction du compte des syllabes, mais hébreu faible à la lecture ; le banc Qwen3 sur GPU, pour comparer, attend une T4.
   - M4 : le pipeline de clip est écrit et testé sur CPU (420 tests du pipeline, quatre revues adversariales). Le premier clip de 30 s attend une T4 depuis 06:04 UTC (plus de 4 h). Il tourne sur la version fc10ba3, sans les correctifs 2a5d0d6 à 272b694, qui portent sur des cas rares.
   - M8 : historique git vérifié, README mis à jour.
-- **Chansons courtes sur CPU (D21)** : 43 min mesurées pour 2 candidates, sans attente de machine. Depuis, une candidate à la fois (la seconde seulement si besoin) et un décodage VAE moins redondant : ~25 min attendues. Déployé (`SONG_CPU = "courte"`). Une chanson courte de test, lancée depuis le site, et le banc de 3 min sur CPU sont en cours.
+- **Chansons courtes sur CPU (D21)** : en production (`SONG_CPU = "courte"`). Première chanson de test tuée faute de mémoire vive, corrigé (ACE-Step libéré avant les paroles synchronisées). Second essai : **28 min 47 s du clic à « prête »**, sans attente de machine, rappel Whisper 0,94. Le banc de 3 min sur CPU est en cours.
 - **Prononciation du ח** : le banc `pron_bench` a tranché pour la graphie chantée « kh » (D18) ; « r », la valeur provisoire, était la pire. Écoute de Jonathan facultative.
 - **Mesures clés** :
   - paroles sur CPU en ~8 min du clic au résultat ;
-  - chanson courte en ~8 min sur T4 une fois la machine obtenue, ~25 à 45 min sur CPU sans attente ;
+  - chanson courte en ~8 min sur T4 une fois la machine obtenue, **29 min sur CPU du clic au résultat**, sans attente ;
   - un plan animé de 5 s en 849 s, deux en parallèle en 823 s ;
   - clip de 3 min estimé à ~3 h 15.
 - **GPU consommé** : 2,55 h sur 30 h cette semaine (relevé à 10:13 UTC le 6).
