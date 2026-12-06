@@ -1,6 +1,6 @@
 // Logique métier : créations (chansons, clips), file des jobs GPU, suivi Kaggle.
 // Indépendante de Cloudflare pour être testée avec un stockage en mémoire (voir test/).
-import { signMedia } from './auth.js';
+import { signMedia, signPart } from './auth.js';
 import { BOOTSTRAP_TEMPLATE } from './bootstrap_tpl.js';
 import { b64encodeUtf8, clampText, newId, oneOf } from './util.js';
 
@@ -19,19 +19,142 @@ export const FORMATS = ['16:9', '9:16'];
 export const DEFAULT_ESTIMATES = {
   lyrics: 300,
   'song:courte': 480,
-  'song:standard': 720,
-  // Clip : temps fixe (démarrage, modèles, montage) + temps par minute de chanson. 3 min -> 4 h au départ.
+  'song:standard': 840, // 3 min, 2 candidates en lots successifs sur T4 (11 à 13 min attendues, à affiner par la mesure)
+  // Clip, formule de départ (gardée jusqu'à deux clips mesurés) : temps fixe + temps par minute de chanson
+  // (3 min -> 4 h). clip:base sert aussi de temps fixe au modèle mesuré (meta.timings_model.fixe_s).
   'clip:base': 1200,
   'clip:minute': 4400,
+  // Modèle mesuré : clip:base + plans uniques × clip:par_plan + clip:post × minutes de chanson.
+  'clip:par_plan': 290,
+  'clip:post': 190, // secondes par minute de chanson (montage, contrôles finaux)
+  'clip:phase1': 2100, // phase 1 « images » (analyse, storyboard, images clés), démarrage compris
+  'clip:mesures': 0, // clips mesurés avec meta.timings_model : le modèle mesuré sert à partir de 2
 };
 
-export function clipSeconds(est, durationS) {
-  const minutes = Math.max(0.5, (Number(durationS) || 180) / 60);
-  return Math.round((est['clip:base'] || DEFAULT_ESTIMATES['clip:base']) + (est['clip:minute'] || DEFAULT_ESTIMATES['clip:minute']) * minutes);
-}
-const songSeconds = (job) => job.params.songDurationS || (job.variant === 'courte' ? 60 : 180);
 const TIMEOUTS = { lyrics: 1800, song: 3000, clip: 11.5 * 3600 };
+export const MAX_DEADLINE_S = 9 * 3600; // une session de clip n'est jamais prévue au-delà de 9 h
+const DEADLINE_MARGIN_S = 1200; // le notebook s'arrête de lui-même 20 min avant son échéance
+const CLIP_PLAN_CAP_S = 7 * 3600; // plafond de plans uniques calculé pour 7 h
+const KAGGLE_TIMEOUT_MARGIN_S = 900; // sessionTimeoutSeconds = deadline_s + 15 min
+// Paroles, chanson : délai dépassé si (maintenant − runningAt) > durée maximale + 10 min (Kaggle a déjà coupé).
+// Clip : au-delà de deadline_s + 10 min, le job est seulement marqué « en retard » (overdue) et reste suivi :
+// Kaggle coupe à deadline_s + 15 min de temps d'exécution (runningAt est toujours posé après le vrai démarrage),
+// et le statut final (COMPLETE ou ERROR) dit s'il y a un clip, une sortie partielle ou rien. Il ne conclut sans
+// statut final qu'après deadline_s + 15 min + 30 min.
+const RUN_GRACE_S = 600;
+const CLIP_OVERDUE_MAX_S = KAGGLE_TIMEOUT_MARGIN_S + 1800;
+// Job jamais vu « RUNNING » (paroles, chanson ou clip) : échec après 12 h dans la file de Kaggle seulement. Mesuré :
+// jusqu'à 4 h d'attente d'une T4 x2 ; aucune API ne permet d'annuler une session encore en file, qui partirait donc
+// quand même (et consommerait la réserve) après un échec annoncé trop tôt.
+const QUEUE_MAX_MS = 12 * 3600_000;
 const START_GRACE_MS = 60_000; // juste après un lancement, Kaggle peut encore renvoyer le statut de la version précédente
+const TERMINAL = ['COMPLETE', 'ERROR', 'CANCEL_ACKNOWLEDGED'];
+// Lecture de result.json à la fin d'une session : une erreur de l'API (429, 5xx, coupure) n'est pas un échec du
+// job, on relit au passage suivant pendant 30 min au plus ; un result.json absent de la liste des sorties
+// (sorties pas encore listées) est relu pendant 5 min avant de conclure qu'il n'y en a pas.
+const READ_RETRY_MS = 30 * 60_000;
+const OUTPUT_WAIT_MS = 5 * 60_000;
+// Avancement envoyé par le notebook : heure de fin dépassée de 10 min, ou silence de plus de 20 min (montage
+// exclu) : il n'est plus cru, le clip est affiché « en retard » et le reste est recalculé.
+const STALE_ETA_MS = 10 * 60_000;
+const STALE_PROGRESS_MS = 20 * 60_000;
+// Temps fixe d'une phase 2 ou d'une suite : démarrage, installation de ComfyUI, liens des poids, serveurs, umt5,
+// remplissage du pipeline (CLIP_PIPELINE 4.2 : 5 à 15 min ; plancher prudent tant que M4 n'a pas mesuré).
+const CLIP_RESTART_FIXED_S = 1500;
+// Jobs terminés : supprimés après 30 jours (une fois par jour), sauf ceux qu'une création désigne encore.
+const JOB_KEEP_MS = 30 * 864e5;
+const JOB_PURGE_EVERY_MS = 864e5;
+const START_OVERHEAD_S = 60; // de « Créer » au démarrage de la machine quand Kaggle a une place libre (mesuré : ~1 min)
+const ACTIVE_INDEX = 'meta:active'; // ids des jobs en attente ou en cours (seuls relus à chaque passage)
+
+// Garde-fou de quota : un clip ne part que s'il reste au moins 2 h pour les chansons de la semaine après lui.
+const QUOTA_FACTOR = 1.25;
+const QUOTA_RESERVE_S = 2 * 3600;
+const QUOTA_FRESH_MS = 5 * 60_000; // quota relu juste avant un lancement de clip
+const QUOTA_RECHECK_MS = 30 * 60_000; // clip en attente de quota : nouvel essai toutes les 30 min au plus
+const CONTINUE_MIN_QUOTA_S = 900; // phase 2 lancée à la fin de la phase 1 (clip déjà accepté) : 15 min suffisent
+
+// Reprise d'un clip (sorties partielles, notebooks de suite). Au plus 2 suites automatiques (CLIP_PIPELINE 4.7) ;
+// chaque « Réessayer » de la mère peut en lancer une de plus, avec le garde-fou complet, 6 au total
+// (écart consigné dans docs/DECISIONS.md). Au-delà, « Réessayer » repart de zéro et le site ne promet plus de
+// garder ce qui est fait.
+const MAX_AUTO_SUITES = 2;
+const MAX_SUITES = 6;
+const MAX_AUTO_RETRIES = 1;
+const PARAMS_CONTRACT = 2; // version du contrat des paramètres du clip (CLIP_PIPELINE 1.2)
+const TRASH_WAIT_MAX_MS = 14 * 3600_000;
+
+const MSG_CLIP_PARTIAL = 'Ton clip n\'a pas pu être terminé. Tu peux réessayer : ce qui est déjà fait sera gardé.';
+const MSG_CLIP_LATE = 'Ton clip a pris trop de temps. Tu peux réessayer.';
+const MSG_NEVER_STARTED = 'La machine de calcul n\'a pas pu démarrer. Tu peux réessayer.';
+
+const pos = (v, d) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : d);
+
+// Durée affichée pour un clip, toutes sessions comprises (phase 1, phase 2, suites), en secondes.
+// Formule de départ tant que moins de deux clips ont été mesurés, puis modèle mesuré au 75e centile (× 1,15).
+// Toujours plafonnée à 7 h + post × minutes (plafond de plans uniques) et sous l'échéance interne de 9 h − 20 min.
+export function clipSeconds(est, durationS) {
+  const e = est || {};
+  const D = Number(durationS) > 0 ? Number(durationS) : 180;
+  const minutes = Math.max(0.5, D / 60);
+  const base = pos(e['clip:base'], DEFAULT_ESTIMATES['clip:base']);
+  const post = pos(e['clip:post'], DEFAULT_ESTIMATES['clip:post']);
+  let t;
+  if ((Number(e['clip:mesures']) || 0) >= 2) {
+    const perShot = pos(e['clip:par_plan'], DEFAULT_ESTIMATES['clip:par_plan']);
+    t = 1.15 * (base + clipShots(e, D) * perShot + post * minutes);
+  } else t = base + pos(e['clip:minute'], DEFAULT_ESTIMATES['clip:minute']) * minutes;
+  return Math.round(Math.min(t, CLIP_PLAN_CAP_S + post * minutes, MAX_DEADLINE_S - DEADLINE_MARGIN_S));
+}
+
+// Plans uniques prévus pour une chanson de D secondes (0,78 : part non réutilisée, refrains), sous le plafond de 7 h.
+function clipShots(e, D) {
+  const minutes = Math.max(0.5, D / 60);
+  const base = pos(e['clip:base'], DEFAULT_ESTIMATES['clip:base']);
+  const post = pos(e['clip:post'], DEFAULT_ESTIMATES['clip:post']);
+  const perShot = pos(e['clip:par_plan'], DEFAULT_ESTIMATES['clip:par_plan']);
+  const ceiling = Math.max(1, Math.floor((CLIP_PLAN_CAP_S - base - post * minutes) / perShot));
+  return Math.min(Math.ceil((0.78 * D) / 4.5), ceiling);
+}
+
+export function clipPhase1Seconds(est) {
+  return Math.round(pos(est && est['clip:phase1'], DEFAULT_ESTIMATES['clip:phase1']));
+}
+
+// Travail d'une session qui reprend `shots` plans à animer (phase 2 complète, ou suite) : temps fixe de
+// redémarrage + plans + montage et contrôles. Sert de plancher à la phase 2 et d'estimation à une suite.
+export function clipWorkSeconds(est, durationS, shots) {
+  const e = est || {};
+  const D = Number(durationS) > 0 ? Number(durationS) : 180;
+  const minutes = Math.max(0.5, D / 60);
+  const perShot = pos(e['clip:par_plan'], DEFAULT_ESTIMATES['clip:par_plan']);
+  const post = pos(e['clip:post'], DEFAULT_ESTIMATES['clip:post']);
+  return Math.round(CLIP_RESTART_FIXED_S + Math.max(0, shots) * perShot + post * minutes);
+}
+
+// Phase 2 complète : le reste du clip après la phase 1, jamais moins que son travail réel (redémarrage, tous
+// les plans, montage). Sans ce plancher, une chanson très courte avait une échéance trop juste pour la phase 2.
+export function clipPhase2Seconds(est, durationS) {
+  const e = est || {};
+  const D = Number(durationS) > 0 ? Number(durationS) : 180;
+  return Math.max(clipSeconds(e, D) - clipPhase1Seconds(e), clipWorkSeconds(e, D, clipShots(e, D)));
+}
+
+// Durée maximale d'une session de clip (params.deadline_s) pour une estimation E (secondes).
+export function clipDeadline(E) {
+  return Math.min(TIMEOUTS.clip, Math.round(1.5 * E + 1800), MAX_DEADLINE_S);
+}
+
+// Remise à zéro du quota GPU : date donnée par Kaggle, sinon samedi 00:00 UTC suivant (en millisecondes).
+export function quotaResetAt(quota, now) {
+  const t = quota && quota.refreshAt ? Date.parse(quota.refreshAt) : NaN;
+  if (Number.isFinite(t) && t > now - 6 * 3600_000) return t;
+  const d = new Date(now);
+  const add = (6 - d.getUTCDay() + 7) % 7 || 7;
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + add);
+}
+
+const songSeconds = (job) => job.params.songDurationS || (job.variant === 'courte' ? 60 : 180);
 
 // Chansons importées (MP3 de l'utilisatrice) : stockées dans le Worker (Durable Object « Files »), jamais ailleurs que chez Kaggle.
 export const IMPORT_MAX_BYTES = 30 * 1024 * 1024;
@@ -62,9 +185,25 @@ export class Engine {
     return [...map.values()].sort((a, b) => b.createdAt - a.createdAt);
   }
 
+  // Jobs en attente ou en cours, lus par l'index meta:active (jamais toute la liste des jobs : elle grandit avec
+  // le temps et chaque passage de l'alarme, chaque /api/state la relisaient). Index absent (première lecture après
+  // cette version) : reconstruit une fois depuis tous les jobs. Un job terminé en sort à la lecture suivante.
   async activeJobs() {
-    const map = await this.store.list('j:');
-    return [...map.values()].filter((j) => j.status === 'pending' || j.status === 'running').sort((a, b) => a.createdAt - b.createdAt);
+    const ids = await this.store.get(ACTIVE_INDEX);
+    let jobs;
+    if (!Array.isArray(ids)) {
+      jobs = [...(await this.store.list('j:')).values()].filter(isActive);
+      await this.store.put(ACTIVE_INDEX, jobs.map((j) => j.id));
+    } else {
+      const all = await Promise.all(ids.map((id) => this.store.get(`j:${id}`)));
+      jobs = all.filter((j) => j && isActive(j));
+      const gone = ids.filter((id, i) => !all[i] || !isActive(all[i]));
+      if (gone.length) {
+        const cur = (await this.store.get(ACTIVE_INDEX)) || [];
+        await this.store.put(ACTIVE_INDEX, cur.filter((id) => !gone.includes(id)));
+      }
+    }
+    return jobs.sort((a, b) => a.createdAt - b.createdAt);
   }
 
   async get(id) {
@@ -81,39 +220,61 @@ export class Engine {
   async state() {
     const [creations, jobs, est, quota] = await Promise.all([this.creations(), this.activeJobs(), this.estimates(), this.store.get('meta:quota')]);
     const now = this.now();
+    const byId = new Map(creations.map((c) => [c.id, c]));
     const queue = [];
     const clipsReady = this.clipsReady();
-    let ahead = 0; // secondes de travail devant soi
+    let ahead = 0; // paroles et chansons en attente devant (elles tournent à côté des clips : MAX_RUNNING = 2)
+    let aheadClips = 0; // un seul clip à la fois : reste du clip en cours + clips en attente devant
     for (const j of jobs) {
-      if (j.kind === 'clip' && j.status === 'pending' && !clipsReady) {
-        queue.push({ jobId: j.id, kind: j.kind, target: j.target, status: j.status, held: true, remainingSeconds: null, totalSeconds: null, startedAt: null, machine: null, waitingCapacity: false, late: false });
+      if (j.kind === 'clip') {
+        if (j.status === 'pending' && !clipsReady) {
+          queue.push({
+            jobId: j.id, kind: j.kind, target: j.target, status: j.status, held: true, remainingSeconds: null, totalSeconds: null, startedAt: null,
+            machine: null, waitingCapacity: false, late: false, phase: (j.params && j.params.phase) || null, progress: null, quotaWait: false, startsAt: null,
+          });
+          continue;
+        }
+        const { entry, add } = clipEntry(j, byId.get(j.target), est, now, aheadClips);
+        queue.push(entry);
+        aheadClips += add;
         continue;
       }
-      const total = j.kind === 'clip' ? clipSeconds(est, songSeconds(j)) : est[estimateKey(j)] || 600;
+      const total = est[estimateKey(j)] || 600;
       let remaining;
       let late = false;
       if (j.status === 'running') {
-        const elapsed = (now - j.startedAt) / 1000;
+        // Temps écoulé depuis le vrai démarrage de la machine (plus son démarrage, compté dans l'estimation) : une
+        // attente dans la file de Kaggle, qui peut durer des heures, ne doit ni passer la demande « en retard » ni
+        // fausser ce qu'il reste une fois la machine partie.
+        const elapsed = j.runningAt ? (now - j.runningAt) / 1000 + START_OVERHEAD_S : 0;
         late = elapsed > total * 1.15;
         remaining = Math.max(late ? 300 : 60, total - elapsed);
       } else remaining = ahead + total + 60;
-      // machine : 'running' (le calcul tourne), 'waiting' (lancé mais Kaggle ne l'a pas encore démarré, ou
-      // refusé faute de place : toutes les sessions GPU du compte sont occupées), null (en file chez nous).
+      // machine : 'running' (le calcul tourne, ou vient de finir), 'waiting' (lancé mais Kaggle ne l'a pas encore
+      // démarré, ou refusé faute de place : toutes les sessions GPU du compte sont occupées), null (en file chez nous).
       const waitingCapacity = j.status === 'pending' && !!j.waitingCapacity;
-      const machine = j.status === 'running' ? (j.lastStatus === 'RUNNING' ? 'running' : 'waiting') : waitingCapacity ? 'waiting' : null;
+      const machine = machineOf(j);
       queue.push({
-        jobId: j.id, kind: j.kind, target: j.target, status: j.status, remainingSeconds: Math.round(remaining), totalSeconds: total,
-        startedAt: j.startedAt || null, machine, waitingCapacity, late,
+        jobId: j.id, kind: j.kind, target: j.target, status: j.status, held: false, remainingSeconds: Math.round(remaining), totalSeconds: total,
+        startedAt: j.startedAt || null, machine, waitingCapacity, late, phase: null, progress: null, quotaWait: false, startsAt: null,
       });
       if (j.status === 'pending') ahead += total;
     }
-    return { creations, queue, quota: quota || null, estimates: est, clipsReady, serverTime: now };
+    return {
+      creations, queue, quota: quota || null, quotaResetAt: quotaResetAt(quota, now), estimates: est, clipsReady,
+      clipPhases: this.clipPhases(), serverTime: now,
+    };
   }
 
   // Tant que le pipeline vidéo n'est pas validé sur Kaggle (jalons M3 à M5), les demandes de clip
   // sont gardées dans la file sans lancer de session GPU ; elles partent seules quand CLIPS_READY vaut 1.
   clipsReady() {
     return this.env.CLIPS_READY === '1';
+  }
+
+  // Deux notebooks par clip (phase 1 « images », phase 2 « animation ») ; CLIP_PHASES = "1" : un seul (repli).
+  clipPhases() {
+    return String(this.env.CLIP_PHASES || '2').trim() === '1' ? 1 : 2;
   }
 
   // ---------- actions de l'utilisatrice ----------
@@ -152,8 +313,9 @@ export class Engine {
     return this.get(id);
   }
 
-  // Chanson importée (MP3 envoyé par l'utilisatrice) : déjà prête, sert de base à des clips.
-  async importSong({ id, title, mime, sizeBytes, durationS, fileName }) {
+  // Chanson importée (MP3 envoyé par l'utilisatrice) : déjà prête, sert de base à des clips. Les paroles
+  // (facultatives) sont celles qu'elle a données : elles sont « connues » pour le clip (karaoké possible).
+  async importSong({ id, title, mime, sizeBytes, durationS, fileName, lyrics, language }) {
     if (!/^[a-z0-9]{6,16}$/.test(String(id))) throw new UserError('Identifiant invalide');
     if (!(sizeBytes > 0) || sizeBytes > IMPORT_MAX_BYTES) throw new UserError('Le fichier est trop gros (30 Mo au plus)', 413);
     const dur = Number(durationS);
@@ -161,13 +323,20 @@ export class Engine {
     const used = (await this.creations()).filter((c) => c.source === 'import').reduce((n, c) => n + ((c.audio && c.audio.sizeBytes) || 0), 0);
     if (used + sizeBytes > IMPORT_TOTAL_BYTES) throw new UserError('Il n\'y a plus de place pour de nouvelles chansons importées : supprime d\'anciennes chansons importées.', 507);
     const t = this.now();
-    const name = clampText(String(fileName || '').replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[_]+/g, ' '), 80);
+    const own = clampText(lyrics, 4000);
+    const lang = oneOf(language, LANGUAGES, null);
+    // Nom de fichier coupé AVANT le nettoyage du titre (expressions régulières sur un texte borné) ; le site ne
+    // passe que file.name (255 octets au plus).
+    const name = clampText(fileName, 255);
     const song = {
       id, kind: 'song', source: 'import', createdAt: t, updatedAt: t,
-      request: { description: '', style: '', voice: '', duration: dur && dur <= 90 ? 'courte' : 'standard', language: 'fr', mix: '', phrases: [] },
-      title: clampText(title, 80) || name || 'Ma chanson', lyrics: '', caption: '', lyricsOptions: [], lyricsTiming: null,
+      // Langue chantée : seulement si elle l'a choisie (languageChosen), sinon null : le clip la reconnaît.
+      // Les imports antérieurs portent language: 'fr' mis en dur, sans languageChosen : jamais transmis.
+      request: { description: '', style: '', voice: '', duration: dur && dur <= 90 ? 'courte' : 'standard', language: lang, languageChosen: !!lang, mix: '', phrases: [] },
+      title: clampText(title, 80) || cleanImportTitle(name) || 'Ma chanson', lyrics: own, lyricsSource: own ? 'perso' : null,
+      caption: '', translation: '', lyricsOptions: [], lyricsTiming: null,
       status: 'ready', jobId: null, kernel: null, qa: null, error: null, clips: [],
-      audio: { store: 'files', file: clampText(fileName, 120) || 'chanson', mime: oneOf(mime, IMPORT_TYPES, 'audio/mpeg'), sizeBytes, durationS: dur > 0 ? Math.round(dur) : null },
+      audio: { store: 'files', file: clampText(name, 120) || 'chanson', mime: oneOf(mime, IMPORT_TYPES, 'audio/mpeg'), sizeBytes, durationS: dur > 0 ? Math.round(dur) : null },
     };
     await this.store.put(`c:${id}`, song);
     return song;
@@ -194,14 +363,17 @@ export class Engine {
     return this.get(id);
   }
 
+  // Paroles modifiées avant la musique ; pour une chanson importée, à tout moment (paroles données ou
+  // corrigées par elle : elles deviennent « perso », donc connues pour le prochain clip).
   async saveLyrics(id, { lyrics, title }) {
     const song = await this.get(id);
-    if (song.status !== 'lyrics_ready' && !(song.status === 'error' && !song.audio)) throw new UserError('Les paroles ne sont pas modifiables maintenant');
+    const imported = song.source === 'import' && song.status === 'ready';
+    if (song.status !== 'lyrics_ready' && !(song.status === 'error' && !song.audio) && !imported) throw new UserError('Les paroles ne sont pas modifiables maintenant');
     if (typeof lyrics === 'string') {
       const l = clampText(lyrics, 4000);
       if (!l) throw new UserError('Les paroles sont vides');
       if (l !== song.lyrics) {
-        song.lyricsSource = song.lyricsSource === 'ia' ? 'ia-modifiees' : song.lyricsSource || 'perso';
+        song.lyricsSource = imported ? 'perso' : song.lyricsSource === 'ia' ? 'ia-modifiees' : song.lyricsSource || 'perso';
         song.lyricsTiming = null;
         song.translation = ''; // la traduction ne correspond plus aux paroles changées
       }
@@ -257,44 +429,166 @@ export class Engine {
         visualStyle: oneOf(input.visualStyle, VISUALS, 'realiste'),
         format: oneOf(input.format, FORMATS, '16:9'),
       },
-      duration: song.request.duration, status: 'pending', jobId: null, kernel: `vocalia-v-${id}`, video: null, error: null,
+      duration: song.request.duration, status: 'pending', jobId: null, kernel: clipSlug(id), kernels: [], phase: null,
+      // runS : travail utile (sessions dont le résultat sert encore : phase 1 réussie, phase 2 et ses suites) ;
+      // spentS : tout le temps consommé, sessions perdues comprises ; phase1S : durée de la phase 1 réussie.
+      images: null, video: null, resume: null, runS: 0, spentS: 0, phase1S: null, suites: 0, autoSuites: 0, autoRetries: 0, error: null,
     };
     await this.store.put(`c:${id}`, clip);
     song.clips = [...(song.clips || []), id];
     song.updatedAt = t;
     await this.store.put(`c:${songId}`, song);
-    await this.enqueue('clip', clip, {
-      type: 'clip', id, songId, title: song.title, songDescription: song.request.description, lyrics: song.lyrics,
-      caption: song.caption, description: clip.request.description, visualStyle: clip.request.visualStyle,
-      format: clip.request.format, duration: song.request.duration, songDurationS: song.audio.durationS || null,
-      ...(song.source === 'import'
-        ? { audio: { kind: 'url', path: `/api/media/${song.id}/audio`, mime: song.audio.mime, file: song.audio.file } }
-        : { audio: { kind: 'kernel', kernel: song.kernel, version: song.audio.version, file: song.audio.file }, songKernel: song.kernel, songVersion: song.audio.version }),
-    }, song.source === 'import' ? [] : [song.kernel]);
+    await this.startClip(clip, song);
     return this.get(id);
+  }
+
+  // Paramètres communs à toutes les sessions d'un clip (contrat CLIP_PIPELINE 1.2). progress_url, et les liens
+  // signés de images / resume, sont ajoutés au lancement (kernelCode) : ils ne sont pas gardés dans l'état.
+  clipBaseParams(song, clip) {
+    const imported = song.source === 'import';
+    const req = song.request || {};
+    const audio = song.audio || {};
+    const lyricsSource = song.lyricsSource || null;
+    const schedule = clipSchedule(this.env);
+    return {
+      type: 'clip', contract: PARAMS_CONTRACT, id: clip.id, songId: song.id, title: song.title, songDescription: req.description || '',
+      lyrics: song.lyrics || '', caption: song.caption || '', description: clip.request.description, visualStyle: clip.request.visualStyle,
+      format: clip.request.format, duration: req.duration || clip.duration || 'standard', songDurationS: audio.durationS || null,
+      // Langue et mélange : connus pour une chanson générée. Pour un import, la langue n'est transmise que si elle
+      // l'a choisie (languageChosen) avec ses propres paroles (lyricsSource 'perso') : c'est le seul cas où le
+      // notebook s'en sert ; sinon null et la langue est celle reconnue par Whisper (jamais le « fr » des anciens imports).
+      language: imported ? (req.languageChosen === true && lyricsSource === 'perso' ? oneOf(req.language, LANGUAGES, null) : null) : oneOf(req.language, LANGUAGES, 'fr'),
+      mix: imported ? null : requestMix(req),
+      // Ordonnancement de l'animation (CLIP_SCHEDULE) : absent = défaut du notebook (« independent »).
+      ...(schedule ? { schedule } : {}),
+      style: req.style || '', voice: req.voice || '',
+      source: imported ? 'import' : 'generee',
+      lyricsSource,
+      translation: song.translation || '',
+      lyricsTiming: song.lyricsTiming || null,
+      // Karaoké : chanson générée, ou import dont elle a donné les paroles ; jamais sur des paroles reconnues.
+      karaoke: !imported || (song.lyrics && lyricsSource === 'perso') ? 'auto' : 'off',
+      seed: newSeed(),
+      ...(imported
+        ? { audio: { kind: 'url', path: `/api/media/${song.id}/audio`, mime: audio.mime, file: audio.file } }
+        : { audio: { kind: 'kernel', kernel: song.kernel, version: audio.version, file: audio.file }, songKernel: song.kernel, songVersion: audio.version }),
+    };
+  }
+
+  // Première session d'un clip (ou nouveau départ complet) : phase 1, ou un seul notebook si CLIP_PHASES = 1.
+  async clipStart(song, clip) {
+    const est = await this.estimates();
+    const params = this.clipBaseParams(song, clip);
+    const E = clipSeconds(est, clipDurationS(params));
+    if (this.clipPhases() === 2) {
+      params.phase = 1;
+      params.deadline_s = clipDeadline(Math.min(E, clipPhase1Seconds(est)));
+    } else params.deadline_s = clipDeadline(E);
+    return { params, sources: audioSources(params), slug: clipSlug(clip.id) };
+  }
+
+  async startClip(c, song) {
+    const { params, sources, slug } = await this.clipStart(song, c);
+    Object.assign(c, { status: 'pending', error: null, images: null, resume: null, runS: 0, phase1S: null, autoSuites: 0 });
+    return this.enqueue('clip', c, params, sources, { slug, guard: true });
+  }
+
+  // Phase 2 « animation » : monte la sortie de la phase 1 (images clés, clip/etat.json). keepPlace : garde la
+  // place du clip dans la file (enchaînement automatique) au lieu de repasser derrière les autres.
+  // Échéance : clipPhase2Seconds (reste après la phase 1, avec un plancher réaliste). Une phase 2 qui repart de
+  // zéro ne garde du travail utile (runS) que la phase 1 : les sessions perdues ne comptent plus dans le reste.
+  // guard : garde-fou complet (« Réessayer ») ; retry : nouvelle tentative automatique, 1,25 × E2 de quota sans la
+  // réserve ; ni l'un ni l'autre : enchaînement normal après la phase 1 (15 min de quota suffisent).
+  async startPhase2(c, from, { guard = false, retry = false, seed = null, keepPlace = true } = {}) {
+    const est = await this.estimates();
+    const E2 = clipPhase2Seconds(est, clipDurationS(from.params));
+    const params = { ...from.params, phase: 2, images: { kernel: c.images.kernel, version: c.images.version }, deadline_s: clipDeadline(E2) };
+    delete params.resume;
+    if (seed) params.seed = seed;
+    const schedule = clipSchedule(this.env);
+    if (schedule) params.schedule = schedule;
+    c.phase = 2;
+    c.runS = Number.isFinite(c.phase1S) ? c.phase1S : Math.min(c.runS || 0, clipPhase1Seconds(est));
+    return this.enqueue('clip', c, params, uniq([...audioSources(params), c.images.kernel]), {
+      slug: `${clipSlug(c.id)}-a`, guard, needS: guard || retry ? E2 : null, createdAt: keepPlace ? from.createdAt : null,
+    });
+  }
+
+  // Notebook de suite (CLIP_PIPELINE 4.7) : reprend la session `prev` (sortie partielle). Sa sortie est montée
+  // si la session s'est terminée normalement ; sinon le notebook la lit par le lien signé resume.url.
+  // Échéance calculée sur le travail restant (plans à faire d'après result.todo, montage), jamais plus que celle de
+  // la session reprise. Quota : 1,25 × ce travail (suite automatique), plus la réserve de 2 h (« Réessayer »).
+  async startSuite(c, prev, { guard = false, keepPlace = true } = {}) {
+    const r = c.resume;
+    const n = (c.suites || 0) + 1;
+    c.suites = n;
+    c.phase = prev.params.phase || null;
+    const params = { ...prev.params, resume: { kernel: r.kernel, version: r.version } }; // graine inchangée
+    const todo = prev.result ? prev.result.todo : null;
+    let needS = null;
+    if (params.phase !== 1 && Number.isInteger(todo) && todo >= 0) {
+      needS = clipWorkSeconds(await this.estimates(), clipDurationS(params), todo);
+      const prevDeadline = Number(prev.params.deadline_s) || TIMEOUTS.clip;
+      params.deadline_s = Math.min(prevDeadline, clipDeadline(needS));
+    }
+    const sources = uniq([...(prev.kernelSources || []), ...(r.mounted ? [r.kernel] : [])]);
+    return this.enqueue('clip', c, params, sources, { slug: `${clipSlug(c.id)}-r${n}`, guard, needS, createdAt: keepPlace ? prev.createdAt : null });
+  }
+
+  // Nouvelle tentative d'un clip en erreur : suite si au moins un plan est sauvegardé, sinon phase 2 seule
+  // (images déjà faites) ou nouveau départ, avec une nouvelle graine. Une nouvelle tentative automatique n'exige
+  // pas la réserve de 2 h des chansons (seulement 1,25 × son travail) ; « Réessayer » passe le garde-fou complet.
+  async relaunchClip(c, failed, { auto }) {
+    if (c.resume && c.resume.jobId && (c.suites || 0) < MAX_SUITES) {
+      const prev = await this.store.get(`j:${c.resume.jobId}`);
+      if (prev) return this.startSuite(c, prev, { guard: !auto, keepPlace: auto });
+    }
+    c.resume = null;
+    if (c.images && failed && failed.params && failed.params.phase === 2) return this.startPhase2(c, failed, { guard: !auto, retry: auto, seed: newSeed(), keepPlace: auto });
+    const song = await this.store.get(`c:${c.songId}`);
+    if (!song || !song.audio) throw new UserError('Impossible de relancer ce clip');
+    return this.startClip(c, song);
   }
 
   async remove(id) {
     const c = await this.get(id);
     const ids = [id, ...(c.kind === 'song' ? c.clips || [] : [])];
+    const cancel = [];
     for (const cid of ids) {
       const item = await this.store.get(`c:${cid}`);
       if (!item) continue;
+      let waitJob = null;
       if (item.jobId) {
         const job = await this.store.get(`j:${item.jobId}`);
         if (job && job.status === 'pending') {
           job.status = 'canceled';
           await this.store.put(`j:${job.id}`, job);
+        } else if (job && job.status === 'running') {
+          // Calcul en cours : le notebook reçoit {"stop": true} sur progress_url et s'arrête proprement ;
+          // ses notebooks ne partent à la corbeille qu'une fois la session finie.
+          job.stop = true;
+          job.stopAt = this.now();
+          await this.store.put(`j:${job.id}`, job);
+          waitJob = job.id;
+          if (job.sessionId) cancel.push(job.sessionId);
         }
       }
       await this.store.delete(`c:${cid}`);
-      await this.store.put(`trash:${cid}`, { kernel: item.kernel || null, file: item.source === 'import' ? cid : null, at: this.now() });
+      await this.store.put(`trash:${cid}`, { kernels: kernelsOf(item), file: item.source === 'import' ? cid : null, at: this.now(), waitJob });
     }
     if (c.kind === 'clip') {
       const song = await this.store.get(`c:${c.songId}`);
       if (song) {
         song.clips = (song.clips || []).filter((x) => x !== id);
         await this.store.put(`c:${song.id}`, song);
+      }
+    }
+    // Arrêt immédiat de la session, seulement si le notebook a donné son identifiant de session Kaggle.
+    for (const sid of cancel) {
+      try {
+        await this.kaggle.cancelSession(sid);
+      } catch (e) {
+        console.warn(`arrêt de la session ${sid} : ${e.message}`);
       }
     }
     return { ok: true };
@@ -306,14 +600,39 @@ export class Engine {
     if (c.kind === 'clip') {
       const job = c.jobId && (await this.store.get(`j:${c.jobId}`));
       if (!job) throw new UserError('Impossible de relancer ce clip');
-      c.status = 'pending';
-      c.error = null;
-      await this.store.put(`c:${id}`, c);
-      await this.enqueue('clip', c, job.params, job.kernelSources || []);
+      Object.assign(c, { status: 'pending', error: null, autoRetries: 0, autoSuites: 0 });
+      await this.relaunchClip(c, job, { auto: false });
       return this.get(id);
     }
     if (c.lyrics) return this.generateSong(id);
     return this.newLyrics(id);
+  }
+
+  // Avancement envoyé par le notebook (POST sur progress_url). Réponse {stop: true} si le clip a été supprimé,
+  // si la session n'est plus suivie (échec déclaré, autre tentative) : le notebook s'arrête alors proprement.
+  async progress(jobId, body) {
+    const job = await this.store.get(`j:${jobId}`);
+    if (!job || job.kind !== 'clip' || job.status !== 'running' || job.stop) return { stop: true };
+    const c = await this.store.get(`c:${job.target}`);
+    if (!c || c.jobId !== job.id) return { stop: true };
+    const p = cleanProgress(body, this.now());
+    if (p) {
+      const prev = job.progress;
+      const changed = !prev || prev.done !== p.done || prev.total !== p.total || prev.phase !== p.phase || prev.step !== p.step || p.at - prev.at > 60_000;
+      // kaggle_session_id : identifiant de session Kaggle (facultatif, À VÉRIFIER : aucune API connue ne le donne ;
+      // clip.py ne l'envoie pas). Sans lui, l'arrêt d'un clip supprimé repose sur {stop: true} seul.
+      const newSession = !!p.sessionId && !job.sessionId;
+      if (newSession) job.sessionId = p.sessionId;
+      delete p.sessionId;
+      // Un avancement reçu prouve que la session tourne : le délai part de là si « RUNNING » n'a pas encore été vu.
+      const started = !job.runningAt;
+      if (started) job.runningAt = p.at;
+      if (changed || newSession || started) {
+        job.progress = p;
+        await this.store.put(`j:${job.id}`, job);
+      }
+    }
+    return { stop: false };
   }
 
   // ---------- file des jobs ----------
@@ -326,111 +645,261 @@ export class Engine {
     };
   }
 
-  async enqueue(kind, creation, params, kernelSources = []) {
+  // opts.slug : notebook (défaut : celui de la création) ; opts.guard : garde-fou de quota complet au lancement
+  // (1,25 × reste + 2 h de réserve) ; opts.needS : durée prévue de cette session pour le garde-fou (sinon le reste
+  // du clip) ; opts.createdAt : place dans la file (une phase 2 ou une suite garde la place du clip).
+  async enqueue(kind, creation, params, kernelSources = [], opts = {}) {
     const job = {
-      id: newId(12), kind, target: creation.id, status: 'pending', createdAt: this.now(), startedAt: null,
-      finishedAt: null, slug: creation.kernel, version: null, params, kernelSources, attempts: 0, lastStatus: null, error: null,
-      variant: params.duration || creation.duration || creation.request?.duration || 'standard',
+      id: newId(12), kind, target: creation.id, status: 'pending', createdAt: opts.createdAt || this.now(), startedAt: null, runningAt: null,
+      finishedAt: null, slug: opts.slug || creation.kernel, version: null, params, kernelSources, attempts: 0, lastStatus: null, error: null,
+      variant: params.duration || creation.duration || creation.request?.duration || 'standard', guard: !!opts.guard,
+      needS: opts.needS > 0 ? Math.round(opts.needS) : null,
     };
+    if (kind === 'clip' && this.clipsReady()) await this.provisionalQuotaWait(job, creation);
     await this.store.put(`j:${job.id}`, job);
+    const ids = await this.store.get(ACTIVE_INDEX);
+    if (Array.isArray(ids)) await this.store.put(ACTIVE_INDEX, [...ids.filter((x) => x !== job.id), job.id]); // sinon reconstruit à la lecture
     creation.jobId = job.id;
     creation.updatedAt = this.now();
+    if (kind === 'clip') {
+      creation.kernels = uniq([...kernelsOf(creation), job.slug]);
+      creation.phase = params.phase || null;
+    }
     await this.store.put(`c:${creation.id}`, creation);
     return job;
   }
 
-  async kernelCode(params) {
+  async kernelCode(params, job = null) {
     const full = { ...params, ref: this.env.PIPELINE_REF || 'main', repo: this.env.PIPELINE_REPO || 'Jonathan8520/vocalia' };
+    const base = this.env.PUBLIC_API_BASE || '';
     if (full.audio && full.audio.kind === 'url') {
       // Lien signé, créé au lancement : le notebook télécharge le MP3 importé depuis le Worker.
-      full.audio = { ...full.audio, url: (this.env.PUBLIC_API_BASE || '') + (await signMedia(this.env, full.audio.path, SOURCE_URL_TTL)) };
+      full.audio = { ...full.audio, url: base + (await signMedia(this.env, full.audio.path, SOURCE_URL_TTL)) };
+    }
+    if (job && job.kind === 'clip' && params.contract) {
+      // Avancement et ordre d'arrêt : valable le temps de la file d'attente et de la session.
+      const ttl = Math.round((params.deadline_s || TIMEOUTS.clip) + KAGGLE_TIMEOUT_MARGIN_S + QUEUE_MAX_MS / 1000 + 3600);
+      full.progress_url = base + (await signMedia(this.env, `/api/progress/${job.id}`, ttl));
+      // Fichiers d'une session précédente (images de la phase 1, sortie partielle) : relais signé, en secours du
+      // montage par kernelSources (obligatoire si la session précédente a fini en erreur).
+      for (const key of ['images', 'resume']) {
+        const r = full[key];
+        if (r && r.kernel && r.version) full[key] = { ...r, url: base + (await signPart(this.env, params.id, r.kernel, r.version, SOURCE_URL_TTL)) };
+      }
     }
     return BOOTSTRAP_TEMPLATE.replace('__JOB_B64__', b64encodeUtf8(JSON.stringify(full)));
   }
 
-  weightSources(kind) {
-    const key = { lyrics: 'WEIGHTS_LYRICS', song: 'WEIGHTS_SONG', clip: 'WEIGHTS_CLIP' }[kind];
-    return String(this.env[key] || '').split(',').map((s) => s.trim()).filter(Boolean);
+  weightSources(job) {
+    const list = (key) => String(this.env[key] || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (job.kind !== 'clip') return list({ lyrics: 'WEIGHTS_LYRICS', song: 'WEIGHTS_SONG' }[job.kind]);
+    const phase = job.params && job.params.phase;
+    const own = phase === 1 ? list('WEIGHTS_CLIP1') : phase === 2 ? list('WEIGHTS_CLIP2') : [];
+    return own.length ? own : list('WEIGHTS_CLIP');
   }
 
   // Appelé chaque minute (alarme du Durable Object) tant qu'un job est actif, et par le Cron Trigger.
   async tick() {
     const jobs = await this.activeJobs();
-    const now = this.now();
     const log = [];
-    for (const job of jobs.filter((j) => j.status === 'running')) {
-      if (now - job.startedAt < START_GRACE_MS) continue;
+    for (const j0 of jobs.filter((j) => j.status === 'running')) {
+      if (this.now() - j0.startedAt < START_GRACE_MS) continue;
       let st;
       try {
-        st = await this.kaggle.status(job.slug);
+        st = await this.kaggle.status(j0.slug);
       } catch (e) {
-        log.push(`statut ${job.id} : ${e.message}`);
+        log.push(`statut ${j0.id} : ${e.message}`);
         continue;
       }
-      if (st.status !== job.lastStatus) {
-        job.lastStatus = st.status;
-        await this.store.put(`j:${job.id}`, job);
+      const now = this.now();
+      // Relu après l'appel à Kaggle : une suppression ou un avancement a pu arriver pendant l'attente.
+      const job = await this.store.get(`j:${j0.id}`);
+      if (!job || job.status !== 'running') continue;
+      let dirty = st.status !== job.lastStatus;
+      job.lastStatus = st.status;
+      if (!TERMINAL.includes(st.status) && job.readWait) {
+        // Attente posée sur un statut final périmé (version précédente du même notebook) : le délai de lecture de
+        // result.json doit repartir de la vraie fin de la session.
+        delete job.readWait;
+        dirty = true;
       }
-      if (['COMPLETE', 'ERROR', 'CANCEL_ACKNOWLEDGED'].includes(st.status)) {
-        await this.finish(job, st);
-        log.push(`fin ${job.id} ${st.status}`);
-      } else if ((now - job.startedAt) / 1000 > TIMEOUTS[job.kind] + 600) {
-        await this.fail(job, 'La génération a pris trop de temps.', `délai dépassé (${st.status})`);
+      if (st.status === 'RUNNING' && !job.runningAt) {
+        job.runningAt = now; // le délai et la durée mesurée partent du vrai démarrage, pas du lancement
+        dirty = true;
+      }
+      if (dirty) await this.store.put(`j:${job.id}`, job);
+      if (TERMINAL.includes(st.status)) {
+        const r = await this.finish(job, st);
+        log.push(r === 'later' ? `fin ${job.id} ${st.status} : résultat relu au prochain passage` : `fin ${job.id} ${st.status}`);
+      } else if (job.runningAt) {
+        const over = (now - job.runningAt) / 1000 - runLimitS(job);
+        if (job.kind !== 'clip' ? over > RUN_GRACE_S : over > CLIP_OVERDUE_MAX_S) {
+          await this.timeout(job, st);
+          log.push(`délai dépassé ${job.id}`);
+        } else if (job.kind === 'clip' && over > RUN_GRACE_S && !job.overdue) {
+          // Échéance passée mais Kaggle dit encore « en cours » : on attend son statut final (il coupe à
+          // deadline_s + 15 min) au lieu de conclure sur un result.json pas encore publié.
+          job.overdue = now;
+          await this.store.put(`j:${job.id}`, job);
+          log.push(`en retard ${job.id}`);
+        }
+      } else if (now - job.startedAt > QUEUE_MAX_MS) {
+        const h = Math.round((now - job.startedAt) / 360_000) / 10;
+        await this.fail(job, MSG_NEVER_STARTED, `jamais démarré (${st.status} depuis ${h} h)`);
+        log.push(`jamais démarré ${job.id}`);
       }
     }
     // Lancement des jobs en attente selon la capacité (Kaggle : 2 sessions batch simultanées au plus).
     const fresh = await this.activeJobs();
     let running = fresh.filter((j) => j.status === 'running');
     const maxRunning = parseInt(this.env.MAX_RUNNING || '2', 10);
-    for (const job of fresh.filter((j) => j.status === 'pending')) {
+    for (let job of fresh.filter((j) => j.status === 'pending')) {
       if (running.length >= maxRunning) break;
-      if (job.kind === 'clip' && (!this.clipsReady() || running.some((j) => j.kind === 'clip'))) continue;
+      if (job.kind === 'clip') {
+        if (!this.clipsReady() || running.some((j) => j.kind === 'clip')) continue;
+        if (!job.params.contract) job = await this.upgradeClipJob(job); // demande enregistrée avant le contrat 2
+        if (!(await this.quotaAllows(job))) {
+          log.push(`quota insuffisant ${job.id}`);
+          continue;
+        }
+      }
       if (running.some((j) => j.slug === job.slug)) continue; // un seul run à la fois par notebook
+      // Relu juste avant le lancement : la création a pu être supprimée pendant le lancement du job précédent.
+      const latest = await this.store.get(`j:${job.id}`);
+      if (!latest || latest.status !== 'pending') continue;
       try {
         const r = await this.kaggle.push({
           slug: job.slug,
           title: job.slug.replace(/-/g, ' '),
-          code: await this.kernelCode(job.params),
-          kernelSources: [...this.weightSources(job.kind), ...(job.kernelSources || [])],
-          timeoutSeconds: TIMEOUTS[job.kind],
+          code: await this.kernelCode(job.params, job),
+          kernelSources: uniq([...this.weightSources(job), ...(job.kernelSources || [])]),
+          timeoutSeconds: pushTimeout(job),
         });
-        Object.assign(job, { status: 'running', startedAt: this.now(), version: r.version, lastStatus: 'QUEUED', waitingCapacity: false });
-        await this.store.put(`j:${job.id}`, job);
-        running = [...running, job];
-        log.push(`lancé ${job.id} v${r.version}`);
+        const cur = (await this.store.get(`j:${job.id}`)) || job;
+        const canceled = cur.status === 'canceled'; // supprimée pendant le lancement : on suit la session pour l'arrêter
+        Object.assign(cur, { status: 'running', startedAt: this.now(), runningAt: null, version: r.version, lastStatus: 'QUEUED', waitingCapacity: false, quotaWait: null, progress: null });
+        if (canceled) {
+          cur.stop = true;
+          const trash = await this.store.get(`trash:${cur.target}`);
+          if (trash) await this.store.put(`trash:${cur.target}`, { ...trash, waitJob: cur.id });
+        }
+        await this.store.put(`j:${cur.id}`, cur);
+        // Une suppression suivie d'un /api/state pendant le lancement a pu retirer l'id de l'index : sans lui, ce job
+        // ne serait plus jamais suivi (il resterait « running » et sa corbeille attendrait 14 h).
+        const idx = await this.store.get(ACTIVE_INDEX);
+        if (Array.isArray(idx) && !idx.includes(cur.id)) await this.store.put(ACTIVE_INDEX, [...idx, cur.id]);
+        running = [...running, cur];
+        log.push(`lancé ${cur.id} v${r.version}`);
       } catch (e) {
         const message = String((e && e.message) || e);
+        const cur = (await this.store.get(`j:${job.id}`)) || job;
         if (isCapacityError(e)) {
           // Toutes les sessions GPU du compte sont prises (par exemple un banc d'essai lancé à la main) :
           // ce n'est pas un échec de la demande. Elle reste en file et repart au prochain passage.
-          job.waitingCapacity = true;
-          job.capacityAt = this.now();
-          job.error = message.slice(0, 500);
-          await this.store.put(`j:${job.id}`, job);
-          log.push(`machine occupée ${job.id} : ${message}`);
+          cur.waitingCapacity = true;
+          cur.capacityAt = this.now();
+          cur.error = message.slice(0, 500);
+          await this.store.put(`j:${cur.id}`, cur);
+          log.push(`machine occupée ${cur.id} : ${message}`);
           break;
         }
-        job.attempts += 1;
-        job.waitingCapacity = false;
-        job.error = message;
-        if (job.attempts >= 4) await this.fail(job, 'Le service de calcul a refusé la demande.', message);
-        else await this.store.put(`j:${job.id}`, job);
-        log.push(`échec lancement ${job.id} : ${message}`);
+        cur.attempts = (cur.attempts || 0) + 1;
+        cur.waitingCapacity = false;
+        cur.error = message;
+        if (cur.attempts >= 4) await this.fail(cur, 'Le service de calcul a refusé la demande.', message);
+        else await this.store.put(`j:${cur.id}`, cur);
+        log.push(`échec lancement ${cur.id} : ${message}`);
         break;
       }
     }
     await this.refreshQuota();
     await this.purgeTrash();
+    await this.purgeJobs();
     return { active: (await this.activeJobs()).length, log };
   }
 
-  async finish(job, st) {
+  // Garde-fou de quota (CLIP_PIPELINE 1.5, point 6) : un nouveau clip (ou « Réessayer ») ne part que si
+  // quota restant − 1,25 × E ≥ 2 h (E : durée prévue de la session, needS, sinon reste estimé du clip), quota relu
+  // juste avant. Une suite ou une phase 2 relancée automatiquement demande 1,25 × sa durée prévue, sans la réserve ;
+  // la phase 2 lancée à la fin de la phase 1 (clip déjà accepté), 15 min. Sinon, le clip attend la remise à zéro.
+  async quotaAllows(job) {
+    const now = this.now();
+    if (job.quotaWait && now < job.quotaWait.recheckAt) return false;
+    let q = await this.store.get('meta:quota');
+    if (!q || !(now - q.checkedAt < QUOTA_FRESH_MS)) q = await this.refreshQuota(true);
+    const cur = (await this.store.get(`j:${job.id}`)) || job;
+    if (cur.status !== 'pending') return false;
+    const need = await this.quotaNeed(cur);
+    const left = q && q.totalHours > 0 ? (q.totalHours - q.usedHours) * 3600 : Infinity; // quota inconnu : on ne bloque pas
+    if (left >= need - 1) { // 1 s de tolérance : les heures de Kaggle sont des flottants
+      if (cur.quotaWait) {
+        cur.quotaWait = null;
+        await this.store.put(`j:${cur.id}`, cur);
+      }
+      return true;
+    }
+    const resetAt = quotaResetAt(q, now);
+    cur.quotaWait = { resetAt, recheckAt: Math.min(resetAt > now ? resetAt + 60_000 : Infinity, now + QUOTA_RECHECK_MS), leftS: Math.round(left), needS: Math.round(need) };
+    await this.store.put(`j:${cur.id}`, cur);
+    return false;
+  }
+
+  // Quota demandé par un job de clip (secondes), voir quotaAllows. c : la création, si elle est déjà en main.
+  async quotaNeed(job, c = undefined) {
+    if (!(job.guard || job.needS > 0)) return CONTINUE_MIN_QUOTA_S;
+    let rest = job.needS > 0 ? job.needS : 0;
+    if (!rest) {
+      const cc = c === undefined ? await this.store.get(`c:${job.target}`) : c;
+      rest = Math.max(600, clipSeconds(await this.estimates(), clipDurationS(job.params)) - ((cc && cc.runS) || 0));
+    }
+    return QUOTA_FACTOR * rest + (job.guard ? QUOTA_RESERVE_S : 0);
+  }
+
+  // Attente de quota provisoire, posée dès la demande d'après le dernier quota lu (aucun appel à Kaggle) : le site
+  // annonce tout de suite « Ton clip partira samedi vers 1 h », comme la page de création venait de le dire, au lieu
+  // d'une heure de fin fausse jusqu'au passage suivant. recheckAt = maintenant : ce passage relit le quota et décide.
+  // Rien si le quota gardé date d'avant la dernière remise à zéro (il ne dit plus rien de la semaine en cours).
+  async provisionalQuotaWait(job, creation) {
+    const q = await this.store.get('meta:quota');
+    const now = this.now();
+    if (!q || !(q.totalHours > 0) || !Number.isFinite(q.checkedAt)) return;
+    const given = q.refreshAt ? Date.parse(q.refreshAt) : NaN;
+    if (Number.isFinite(given) ? !(given > now) : q.checkedAt < quotaResetAt(null, now) - 7 * 864e5) return;
+    const left = Math.max(0, (q.totalHours - (Number(q.usedHours) || 0)) * 3600);
+    const need = await this.quotaNeed(job, creation);
+    if (left >= need - 1) return;
+    job.quotaWait = { resetAt: quotaResetAt(q, now), recheckAt: now, leftS: Math.round(left), needS: Math.round(need), provisional: true };
+  }
+
+  // Demande de clip enregistrée avant le contrat 2 (gardée en file quand CLIPS_READY valait 0) :
+  // paramètres reconstruits depuis la chanson, pour qu'elle parte avec les deux phases et toutes les clés.
+  async upgradeClipJob(job) {
+    const cur = (await this.store.get(`j:${job.id}`)) || job;
+    const c = await this.store.get(`c:${cur.target}`);
+    const song = c && (await this.store.get(`c:${c.songId}`));
+    if (c && song && song.audio) {
+      const { params, sources, slug } = await this.clipStart(song, c);
+      Object.assign(cur, { params, kernelSources: sources, slug, guard: true });
+      Object.assign(c, { kernels: uniq([...kernelsOf(c), slug]), phase: params.phase || null, runS: c.runS || 0 });
+      await this.store.put(`c:${c.id}`, c);
+    } else cur.params = { ...cur.params, contract: PARAMS_CONTRACT };
+    await this.store.put(`j:${cur.id}`, cur);
+    return cur;
+  }
+
+  // Session terminée (statut final de Kaggle). 'later' : result.json pas encore lisible, le job reste en cours et
+  // sera relu au passage suivant (une erreur passagère de l'API ne doit jamais faire refaire des heures de calcul).
+  async finish(job0, st) {
     let result = null;
     try {
-      result = await this.kaggle.readJson(job.slug, job.version);
+      result = await this.kaggle.readJson(job0.slug, job0.version);
     } catch (e) {
-      result = null;
+      if (await this.readLater(job0, `lecture de result.json : ${(e && e.message) || e}`, READ_RETRY_MS)) return 'later';
     }
+    if (!result && (await this.readLater(job0, 'result.json absent des sorties', OUTPUT_WAIT_MS))) return 'later';
+    if (job0.kind === 'clip') return this.finishClip(job0, st, result);
+    const job = (await this.store.get(`j:${job0.id}`)) || job0;
+    if (job.status !== 'running') return;
     if (!result || !result.ok) {
       const tech = (result && result.error) || st.failure || st.status;
       return this.fail(job, friendlyError(job.kind), tech);
@@ -439,7 +908,7 @@ export class Engine {
     job.status = 'done';
     job.finishedAt = this.now();
     job.result = { timings: result.timings, qa: summarizeQa(result.qa) };
-    await this.store.put(`j:${job.id}`, job);
+    await this.store.put(`j:${job.id}`, lightJob(job));
     await this.learn(job);
     if (!c) return; // supprimée entre-temps
     const m = result.meta || {};
@@ -457,26 +926,181 @@ export class Engine {
       // Horodatage des vers (Whisper) : seulement s'il porte sur les paroles affichées, sinon paroles fixes.
       c.lyricsTiming = job.params.lyrics === undefined || job.params.lyrics === c.lyrics ? sanitizeTiming(m.lyrics_timing, c.lyrics, m.duration_s) : null;
       c.status = 'ready';
-    } else if (job.kind === 'clip') {
-      const o = result.outputs || {};
-      c.video = { version: job.version, file: o.video || 'clip.mp4', poster: o.poster || null, durationS: m.duration_s || null, sizeBytes: o.size_bytes || null };
-      c.qa = summarizeQa(result.qa);
-      c.status = 'ready';
-      // Chanson importée : les paroles reconnues pendant le clip sont gardées sur la chanson.
-      const song = await this.store.get(`c:${c.songId}`);
-      if (song && !song.lyrics && m.lyrics_transcribed) {
-        song.lyrics = clampText(m.lyrics_transcribed, 4000);
-        song.lyricsSource = 'reconnues';
-        // Horodatages des vers reconnus. Durée : la plus longue connue (mesurée par le navigateur à l'import, ou clip).
-        const dur = Math.max(Number(song.audio && song.audio.durationS) || 0, Number(m.duration_s) || 0);
-        song.lyricsTiming = sanitizeTiming(m.lyrics_timing, song.lyrics, dur || null);
-        song.updatedAt = this.now(); // sinon la page de la chanson ne se rafraîchit pas
-        await this.store.put(`c:${song.id}`, song);
-      }
     }
     c.error = null;
     c.updatedAt = this.now();
     await this.store.put(`c:${c.id}`, c);
+  }
+
+  // Lecture du résultat remise au passage suivant : vrai tant que `limitMs` ne s'est pas écoulé depuis le premier
+  // essai (job.readWait.since). Faux ensuite : on conclut avec ce qu'on a (pas de résultat).
+  async readLater(job0, why, limitMs) {
+    const job = await this.store.get(`j:${job0.id}`);
+    if (!job || job.status !== 'running') return false;
+    const now = this.now();
+    const since = (job.readWait && job.readWait.since) || now;
+    if (now - since >= limitMs) return false;
+    job.readWait = { since, n: ((job.readWait && job.readWait.n) || 0) + 1, why: String(why).slice(0, 300) };
+    await this.store.put(`j:${job.id}`, job);
+    return true;
+  }
+
+  // Fin d'une session de clip. Ordre des tests : partial AVANT ok (un ok: true avec partial: true n'est jamais
+  // un clip prêt), puis échec, puis réussite (phase 1 : images clés et lancement de la phase 2 ; sinon vidéo).
+  async finishClip(job0, st, result) {
+    const phase = (job0.params && job0.params.phase) || null;
+    const partial = !!(result && result.partial === true);
+    const ok = !!(result && result.ok === true) && !partial;
+    // Liste des images clés lue avant toute écriture (appel à Kaggle si le résultat ne la donne pas).
+    const keys = ok && phase === 1 ? await this.keyFiles(job0, result) : null;
+    const now = this.now();
+    const job = (await this.store.get(`j:${job0.id}`)) || job0;
+    if (job.status !== 'running') return;
+    job.finishedAt = now;
+    job.sessionS = Math.round(sessionSeconds(job, now));
+    job.result = { timings: (result && result.timings) || null, qa: summarizeQa(result && result.qa), partial, done: countOf(result && result.done), todo: countOf(result && result.todo) };
+    const c = await this.store.get(`c:${job.target}`);
+    if (!c || job.stop) {
+      job.status = 'canceled'; // clip supprimé : aucune suite, la corbeille peut effacer ses notebooks
+      await this.store.put(`j:${job.id}`, lightJob(job));
+      return;
+    }
+    // Temps consommé (quota) et travail utile : une session ratée sans rien de gardé ne compte plus dans le reste
+    // une fois relancée (startClip, startPhase2 remettent runS au travail déjà acquis).
+    c.spentS = Math.round((c.spentS || 0) + job.sessionS);
+    c.runS = Math.round((c.runS || 0) + job.sessionS);
+    c.updatedAt = now;
+    if (partial) return this.clipPartial(job, st, result, c);
+    if (!ok) return this.clipFailed(job, st, result, c);
+    job.status = 'done';
+    await this.store.put(`j:${job.id}`, lightJob(job));
+    const m = result.meta || {};
+    await this.keepTranscribed(c, m);
+    if (phase === 1) {
+      // Une suite de la phase 1 republie dans sa propre sortie tout ce qui était déjà fait (images clés,
+      // clip/etat.json) et liste toutes les images dans outputs.keys : les images viennent de ce seul notebook.
+      c.images = { kernel: job.slug, version: job.version, files: keys, count: keys.length };
+      c.error = null;
+      c.resume = null; // une reprise ne concerne plus la phase 1
+      c.phase1S = c.runS;
+      await this.learnPhase1(job.sessionS);
+      await this.startPhase2(c, job, { guard: false }); // sans attendre la mère (v1) ; enregistre le clip
+      return;
+    }
+    const o = result.outputs || {};
+    const k = m.karaoke && typeof m.karaoke === 'object' ? { enabled: !!m.karaoke.enabled, reason: clampText(m.karaoke.reason, 80) } : null;
+    c.video = {
+      kernel: job.slug, version: job.version, file: safeOutputName(o.video) ? o.video : 'clip.mp4', plain: safeOutputName(o.video_plain) ? o.video_plain : null,
+      poster: safeOutputName(o.poster) ? o.poster : null, durationS: m.duration_s || null, sizeBytes: o.size_bytes || null, karaoke: k,
+    };
+    c.kernel = job.slug; // le relais /api/media lit la vidéo dans le notebook qui l'a produite
+    c.qa = summarizeQa(result.qa);
+    Object.assign(c, { status: 'ready', error: null, resume: null });
+    await this.store.put(`c:${c.id}`, c);
+    await this.learnClip(job, c, m);
+  }
+
+  async clipPartial(job, st, result, c) {
+    job.status = 'partial';
+    job.error = result.error ? String(result.error).slice(0, 1500) : null;
+    await this.store.put(`j:${job.id}`, job);
+    // Au moins un plan sauvegardé (le notebook n'écrit partial que dans ce cas ; done: [] dit le contraire).
+    const resumable = !(Array.isArray(result.done) && result.done.length === 0);
+    if (resumable) c.resume = { kernel: job.slug, version: job.version, phase: job.params.phase || null, mounted: st.status === 'COMPLETE', jobId: job.id };
+    if (resumable && (c.autoSuites || 0) < MAX_AUTO_SUITES && (c.suites || 0) < MAX_SUITES) {
+      c.autoSuites = (c.autoSuites || 0) + 1;
+      await this.startSuite(c, job, { guard: false });
+      return;
+    }
+    Object.assign(c, { status: 'error', error: clipErrorMessage(c) });
+    await this.store.put(`c:${c.id}`, c);
+  }
+
+  // Échec sans sortie partielle. Un échec définitif après des plans sauvegardés (ClipError de clip.py : « trop de
+  // plans ratés », contrôles finaux ; result.done non vide, partial: false) garde de quoi reprendre : « Réessayer »
+  // lance une suite depuis cette session (graines des plans ratés avancées par clip.py), pas une phase 2 neuve.
+  async clipFailed(job, st, result, c) {
+    const tech = (result && result.error) || st.failure || st.status;
+    job.status = 'error';
+    job.error = String(tech || '').slice(0, 1500);
+    await this.store.put(`j:${job.id}`, job);
+    if (result && Array.isArray(result.done) && result.done.length > 0) {
+      c.resume = { kernel: job.slug, version: job.version, phase: job.params.phase || null, mounted: st.status === 'COMPLETE', jobId: job.id };
+    }
+    if (isTransient(st, result) && (c.autoRetries || 0) < MAX_AUTO_RETRIES) {
+      c.autoRetries = (c.autoRetries || 0) + 1; // une seule nouvelle tentative automatique
+      try {
+        await this.relaunchClip(c, job, { auto: true });
+        return;
+      } catch (e) {
+        console.warn(`nouvelle tentative ${c.id} : ${e.message}`);
+      }
+    }
+    Object.assign(c, { status: 'error', error: clipErrorMessage(c) });
+    await this.store.put(`c:${c.id}`, c);
+  }
+
+  // Délai dépassé (compté depuis runningAt). Pour un clip, seulement si Kaggle n'a donné aucun statut final 30 min
+  // après sa propre coupure (deadline_s + 15 min) : session bloquée. Il garde de quoi reprendre si son result.json
+  // (lisible ou non tant que la version n'est pas finie) est partiel.
+  async timeout(job, st) {
+    if (job.kind !== 'clip') return this.fail(job, 'La génération a pris trop de temps.', `délai dépassé (${st.status})`);
+    let result = null;
+    try {
+      result = await this.kaggle.readJson(job.slug, job.version);
+    } catch {
+      result = null;
+    }
+    const cur = await this.store.get(`j:${job.id}`);
+    if (!cur || cur.status !== 'running') return;
+    const c = await this.store.get(`c:${cur.target}`);
+    cur.sessionS = Math.round(sessionSeconds(cur, this.now()));
+    cur.result = { timings: (result && result.timings) || null, qa: null, partial: !!(result && result.partial === true), done: countOf(result && result.done), todo: countOf(result && result.todo) };
+    if (c && !cur.stop) {
+      c.spentS = Math.round((c.spentS || 0) + cur.sessionS);
+      c.runS = Math.round((c.runS || 0) + cur.sessionS);
+      if (result && result.partial === true && !(Array.isArray(result.done) && result.done.length === 0)) {
+        c.resume = { kernel: cur.slug, version: cur.version, phase: cur.params.phase || null, mounted: false, jobId: cur.id };
+      }
+      await this.store.put(`c:${c.id}`, c);
+    }
+    if (cur.sessionId) {
+      try {
+        await this.kaggle.cancelSession(cur.sessionId);
+      } catch (e) {
+        console.warn(`arrêt de la session ${cur.sessionId} : ${e.message}`);
+      }
+    }
+    return this.fail(cur, c ? clipErrorMessage(c, MSG_CLIP_LATE) : MSG_CLIP_LATE, `délai dépassé (${st.status})`);
+  }
+
+  // Images clés de la phase 1 : outputs.keys du résultat, sinon les fichiers clip/cles/cle_NNN.png de la sortie.
+  async keyFiles(job, result) {
+    const listed = result.outputs && Array.isArray(result.outputs.keys) ? result.outputs.keys.filter(safeOutputName) : null;
+    let files = listed;
+    if (!files) {
+      try {
+        files = (await this.kaggle.outputs(job.slug, job.version)).map((f) => f.fileName).filter((n) => KEY_FILE.test(n)).sort();
+      } catch {
+        files = [];
+      }
+    }
+    return files.slice(0, 200);
+  }
+
+  // Chanson importée : les paroles reconnues pendant le clip (phase 1 ou notebook unique) sont gardées sur la chanson.
+  async keepTranscribed(clip, m) {
+    const text = clampText(m.lyrics_transcribed, 4000);
+    if (!text) return;
+    const song = await this.store.get(`c:${clip.songId}`);
+    if (!song || song.lyrics) return;
+    song.lyrics = text;
+    song.lyricsSource = 'reconnues';
+    // Horodatages des vers reconnus. Durée : la plus longue connue (mesurée par le navigateur à l'import, ou clip).
+    const dur = Math.max(Number(song.audio && song.audio.durationS) || 0, Number(m.song_duration_s ?? m.duration_s) || 0);
+    song.lyricsTiming = sanitizeTiming(m.lyrics_timing, song.lyrics, dur || null);
+    song.updatedAt = this.now(); // sinon la page de la chanson ne se rafraîchit pas
+    await this.store.put(`c:${song.id}`, song);
   }
 
   async fail(job, friendly, technical) {
@@ -492,20 +1116,50 @@ export class Engine {
     await this.store.put(`c:${c.id}`, c);
   }
 
-  // Moyenne glissante des durées mesurées, pour des estimations honnêtes.
+  // Moyenne glissante des durées mesurées (paroles, chansons : depuis le lancement, file comprise).
   async learn(job) {
-    if (!job.startedAt || !job.finishedAt) return;
+    if (!job.startedAt || !job.finishedAt || job.kind === 'clip') return;
     const key = estimateKey(job);
     const est = (await this.store.get('meta:estimates')) || {};
-    const measured = (job.finishedAt - job.startedAt) / 1000 + 30;
-    if (job.kind === 'clip') {
-      const base = est['clip:base'] || DEFAULT_ESTIMATES['clip:base'];
-      const perMinute = Math.max(600, (measured - base) / (songSeconds(job) / 60));
-      est['clip:minute'] = Math.round((est['clip:minute'] || DEFAULT_ESTIMATES['clip:minute']) * 0.6 + perMinute * 0.4);
-    } else {
-      const prev = est[key] || DEFAULT_ESTIMATES[key] || measured;
-      est[key] = Math.round(prev * 0.6 + measured * 0.4);
+    // Mesuré depuis le vrai démarrage (runningAt) : l'attente dans la file de Kaggle n'est pas du calcul. Sans
+    // runningAt (session finie entre deux passages), depuis le lancement.
+    const measured = job.runningAt
+      ? (job.finishedAt - job.runningAt) / 1000 + START_OVERHEAD_S
+      : (job.finishedAt - job.startedAt) / 1000 + 30;
+    const prev = est[key] || DEFAULT_ESTIMATES[key] || measured;
+    est[key] = Math.round(prev * 0.6 + measured * 0.4);
+    await this.store.put('meta:estimates', est);
+  }
+
+  // Clip terminé : somme des sessions (phase 1, phase 2, suites), chacune mesurée depuis son runningAt.
+  // Formule de départ (clip:minute) et modèle mesuré (clip:base, clip:par_plan, clip:post) depuis meta.timings_model.
+  // Première mesure : prise telle quelle ; ensuite moyenne glissante 0,6 / 0,4.
+  async learnClip(job, c, m) {
+    const est = (await this.store.get('meta:estimates')) || {};
+    const minutes = Math.max(0.5, clipDurationS(job.params) / 60);
+    const total = c.runS || 0;
+    if (total > 60) {
+      const base = pos(est['clip:base'], DEFAULT_ESTIMATES['clip:base']);
+      const perMinute = Math.max(600, (total - base) / minutes);
+      est['clip:minute'] = Math.round(pos(est['clip:minute'], DEFAULT_ESTIMATES['clip:minute']) * 0.6 + perMinute * 0.4);
     }
+    const tm = cleanTimingsModel(m.timings_model);
+    if (tm) {
+      const avg = (key, v) => {
+        est[key] = Math.round(typeof est[key] === 'number' ? est[key] * 0.6 + v * 0.4 : v);
+      };
+      avg('clip:base', tm.fixe_s);
+      avg('clip:par_plan', tm.par_plan_s);
+      avg('clip:post', tm.post_s / minutes);
+      est['clip:mesures'] = (Number(est['clip:mesures']) || 0) + 1;
+    }
+    await this.store.put('meta:estimates', est);
+  }
+
+  async learnPhase1(sessionS) {
+    if (!(sessionS > 60 && sessionS < MAX_DEADLINE_S)) return;
+    const est = (await this.store.get('meta:estimates')) || {};
+    est['clip:phase1'] = Math.round(typeof est['clip:phase1'] === 'number' ? est['clip:phase1'] * 0.6 + sessionS * 0.4 : sessionS);
     await this.store.put('meta:estimates', est);
   }
 
@@ -522,21 +1176,226 @@ export class Engine {
     }
   }
 
-  // Supprime les notebooks Kaggle des créations effacées (quelques-uns par passage).
+  // Jobs terminés depuis plus de 30 jours : supprimés, une fois par jour au plus (200 par passage), sauf ceux
+  // qu'une création désigne encore (jobId : « Réessayer » ; resume.jobId : suite à lancer).
+  async purgeJobs() {
+    const now = this.now();
+    const last = await this.store.get('meta:jobsPurgedAt');
+    if (typeof last === 'number' && now - last < JOB_PURGE_EVERY_MS) return 0;
+    await this.store.put('meta:jobsPurgedAt', now);
+    const keep = new Set();
+    for (const c of await this.creations()) {
+      if (c.jobId) keep.add(c.jobId);
+      if (c.resume && c.resume.jobId) keep.add(c.resume.jobId);
+    }
+    const listed = await this.store.list('j:');
+    // Resynchronise l'index des jobs actifs (une fois par jour) : un job en attente ou en cours absent de l'index
+    // (écrit par une autre version du Worker, ou retiré par une course) ne serait sinon plus jamais lancé ni suivi.
+    const idx = await this.store.get(ACTIVE_INDEX);
+    if (Array.isArray(idx)) {
+      const missing = [...listed.values()].filter((j) => j && isActive(j) && !idx.includes(j.id)).map((j) => j.id);
+      if (missing.length) await this.store.put(ACTIVE_INDEX, [...idx, ...missing]);
+    }
+    let n = 0;
+    for (const [key, j] of listed) {
+      if (n >= 200) break;
+      if (!j || isActive(j) || keep.has(j.id)) continue;
+      const end = j.finishedAt || j.startedAt || j.createdAt || 0;
+      if (now - end < JOB_KEEP_MS) continue;
+      await this.store.delete(key);
+      n += 1;
+    }
+    return n;
+  }
+
+  // Supprime les notebooks Kaggle des créations effacées (trois opérations par passage au plus). Une création
+  // effacée pendant son calcul attend la fin de sa session (waitJob), 14 h au plus.
   async purgeTrash() {
     const trash = await this.store.list('trash:');
-    let n = 0;
-    for (const [key, item] of trash) {
-      if (n++ >= 3) break;
-      try {
-        if (item.file && this.files) await this.files.remove(item.file);
-        if (item.kernel) await this.kaggle.remove(item.kernel);
-        await this.store.delete(key);
-      } catch (e) {
-        if (e.status === 404) await this.store.delete(key);
+    let ops = 0;
+    for (const [key, raw] of trash) {
+      if (ops >= 3) break;
+      const item = { ...raw, kernels: raw.kernels || (raw.kernel ? [raw.kernel] : []) };
+      delete item.kernel;
+      if (item.waitJob && this.now() - item.at < TRASH_WAIT_MAX_MS) {
+        const j = await this.store.get(`j:${item.waitJob}`);
+        if (j && (j.status === 'running' || j.status === 'pending')) continue;
       }
+      try {
+        if (item.file && this.files) {
+          ops += 1;
+          await this.files.remove(item.file);
+        }
+        item.file = null;
+        while (item.kernels.length && ops < 3) {
+          ops += 1;
+          try {
+            await this.kaggle.remove(item.kernels[0]);
+          } catch (e) {
+            if (e.status !== 404) throw e;
+          }
+          item.kernels.shift();
+        }
+      } catch {
+        // on réessaiera au prochain passage
+      }
+      if (!item.file && !item.kernels.length) await this.store.delete(key);
+      else await this.store.put(key, item);
     }
   }
+}
+
+// ---------- clips : petites fonctions ----------
+export const clipSlug = (id) => `vocalia-v-${id}`;
+const clipDurationS = (params) => (params && Number(params.songDurationS)) || (params && params.duration === 'courte' ? 60 : 180);
+const audioSources = (params) => (params.audio && params.audio.kind === 'kernel' && params.audio.kernel ? [params.audio.kernel] : []);
+const uniq = (list) => [...new Set(list.filter(Boolean))];
+const countOf = (v) => (Array.isArray(v) ? v.length : Number.isInteger(v) && v >= 0 ? v : null);
+const runLimitS = (job) => (job.kind === 'clip' ? Number(job.params && job.params.deadline_s) || TIMEOUTS.clip : TIMEOUTS[job.kind]);
+const pushTimeout = (job) => (job.kind === 'clip' ? Math.min(TIMEOUTS.clip, runLimitS(job) + KAGGLE_TIMEOUT_MARGIN_S) : TIMEOUTS[job.kind]);
+const sessionSeconds = (job, now) => Math.max(0, (now - (job.runningAt || job.startedAt || now)) / 1000);
+const isActive = (j) => j.status === 'pending' || j.status === 'running';
+// 'running' : la session tourne (ou vient de finir, résultat en lecture) ; 'waiting' : lancée, pas encore démarrée
+// par Kaggle, ou refusée faute de place ; null : en file chez nous.
+const machineOf = (j) => (j.status === 'running' ? (j.lastStatus === 'RUNNING' || TERMINAL.includes(j.lastStatus) ? 'running' : 'waiting') : j.status === 'pending' && j.waitingCapacity ? 'waiting' : null);
+
+// Job terminé (réussi ou annulé) : ses paramètres complets (paroles, descriptions, horodatages) ne servent plus.
+// Seuls les jobs en erreur ou partiels les gardent (« Réessayer », suite).
+function lightJob(job) {
+  const p = job.params || {};
+  return { ...job, params: { type: p.type || job.kind, phase: p.phase ?? null, contract: p.contract ?? null, deadline_s: p.deadline_s ?? null }, progress: null };
+}
+
+// Message d'un clip en erreur : « ce qui est déjà fait sera gardé » seulement si « Réessayer » reprendra vraiment
+// (une session à reprendre et le plafond de suites pas atteint).
+function clipErrorMessage(c, fallback = null) {
+  return c.resume && (c.suites || 0) < MAX_SUITES ? MSG_CLIP_PARTIAL : fallback || friendlyError('clip');
+}
+
+// Ordonnancement de l'animation choisi par Jonathan (variable CLIP_SCHEDULE, une fois le banc M3 fait) ; null sinon.
+const SCHEDULES = ['independent', 'experts'];
+function clipSchedule(env) {
+  return oneOf(String((env && env.CLIP_SCHEDULE) || '').trim(), SCHEDULES, null);
+}
+
+// Tous les notebooks d'une création (clip : phase 1, phase 2, suites ; anciennes créations : kernel seul).
+export function kernelsOf(c) {
+  if (c && Array.isArray(c.kernels) && c.kernels.length) return uniq([...c.kernels, c.kernel]);
+  return c && c.kernel ? [c.kernel] : [];
+}
+
+// Graine de base du clip (entier positif) : nouvelle à chaque nouveau départ, gardée par une suite.
+export function newSeed() {
+  return (crypto.getRandomValues(new Uint32Array(1))[0] % 2_000_000_000) + 1;
+}
+
+// Nom de fichier de sortie Kaggle sûr (chemin relatif, sans « .. ») : clip.mp4, clip/cles/cle_000.png…
+export function safeOutputName(f) {
+  return typeof f === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$/.test(f) && !f.includes('..') && !f.includes('//');
+}
+const KEY_FILE = /(^|\/)cle_\d{3,4}\.(png|jpe?g|webp)$/;
+
+// Erreur passagère (une nouvelle tentative automatique) : session tuée sans result.json lisible, session tuée
+// avec seulement un résultat intermédiaire (clip.py réécrit result.json à chaque étape avec ok: false, error: null,
+// sans partial : noyau tué faute de RAM, session coupée par Kaggle), mémoire épuisée.
+function isTransient(st, result) {
+  if (!result) return st.status === 'ERROR' || st.status === 'CANCEL_ACKNOWLEDGED';
+  if (st.status !== 'COMPLETE' && result.ok !== true && result.partial !== true && !result.error) return true;
+  return /out of memory|outofmemory|mémoire épuisée|memoire epuisee|CUDA error|RemoteDisconnected|ConnectionResetError/i.test(String(result.error || ''));
+}
+
+const STEPS = ['demarrage', 'analyse', 'storyboard', 'images', 'animation', 'montage', 'controles'];
+// Corps du POST d'avancement : {phase, step, done, total, rate_s, eta_s} comme clip.py, plus kaggle_session_id
+// facultatif (alias du document de conception : k = done, N = total, rythme = rate_s). Aucun contenu, seulement
+// des nombres et une étape. kaggle_session_id : identifiant entier de la session Kaggle (CancelKernelSession),
+// À VÉRIFIER (aucune API connue ne le donne) ; à ne pas confondre avec session_id de clip.py (identifiant interne
+// hexadécimal écrit dans etat.json), qui est ignoré ici.
+export function cleanProgress(body, now) {
+  if (!body || typeof body !== 'object') return null;
+  const int = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : null);
+  const real = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? Math.round(v) : null);
+  const total = int(body.total ?? body.N, 1, 2000);
+  let done = int(body.done ?? body.k, 0, 2000);
+  if (done !== null && total !== null && done > total) done = total;
+  const sid = body.kaggle_session_id;
+  return {
+    phase: body.phase === 1 || body.phase === 2 ? body.phase : null,
+    step: oneOf(body.step, STEPS, null),
+    done, total,
+    rateS: real(body.rate_s ?? body.rythme, 0, 36_000),
+    etaS: real(body.eta_s, 0, 43_200),
+    at: now,
+    sessionId: Number.isSafeInteger(sid) && sid > 0 ? sid : null,
+  };
+}
+
+function cleanTimingsModel(tm) {
+  if (!tm || typeof tm !== 'object') return null;
+  const ok = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+  if (!ok(tm.fixe_s, 60, 6 * 3600) || !ok(tm.par_plan_s, 10, 3600) || !ok(tm.post_s, 0, 6 * 3600)) return null;
+  return { fixe_s: tm.fixe_s, par_plan_s: tm.par_plan_s, post_s: tm.post_s };
+}
+
+// Ligne de la file pour un job de clip : reste du clip (toutes sessions) plafonné à l'échéance ; devant lui,
+// seulement le reste du clip en cours et les clips en attente (les chansons tournent à côté).
+// Avancement du notebook : son heure de fin (eta_s) sert tant qu'elle est crédible ; dépassée de 10 min, ou
+// silence de plus de 20 min (montage : 1,5 × sa durée prévue), elle est ignorée et le clip passe « en retard ».
+// Montage et contrôles (aucune heure envoyée) : au moins leur durée prévue depuis le début de l'étape.
+// Job d'un clip supprimé qui s'arrête (stop) : 15 min au plus devant le clip suivant, marqué stopping.
+function clipEntry(j, c, est, now, aheadClips) {
+  const D = clipDurationS(j.params);
+  const total = clipSeconds(est, D);
+  const phase = (j.params && j.params.phase) || null;
+  const done = (c && c.runS) || 0;
+  const rest = j.needS > 0 ? j.needS : Math.max(600, total - done);
+  const waitingCapacity = j.status === 'pending' && !!j.waitingCapacity;
+  const quotaWait = j.status === 'pending' && !!j.quotaWait;
+  const stopping = !!j.stop;
+  let remaining = null;
+  let late = false;
+  let progress = null;
+  if (j.status === 'running') {
+    const elapsed = j.runningAt ? Math.max(0, (now - j.runningAt) / 1000) : 0;
+    const after = phase === 1 ? clipPhase2Seconds(est, D) : 0; // phase 2 encore à faire
+    const postS = pos(est && est['clip:post'], DEFAULT_ESTIMATES['clip:post']) * Math.max(0.5, D / 60);
+    const p = j.progress;
+    if (p && !stopping) progress = { phase: p.phase, step: p.step, done: p.done, total: p.total, readyAt: p.etaS !== null && p.etaS !== undefined ? p.at + p.etaS * 1000 : null, at: p.at };
+    const finishing = !!progress && (progress.step === 'montage' || progress.step === 'controles');
+    const since = progress ? Math.max(0, (now - progress.at) / 1000) : Infinity;
+    const fresh = since <= (finishing ? Math.max(STALE_PROGRESS_MS / 1000, 1.5 * postS + 600) : STALE_PROGRESS_MS / 1000);
+    const staleEta = !!(progress && progress.readyAt && now > progress.readyAt + STALE_ETA_MS);
+    if (fresh && progress.readyAt && !staleEta) remaining = Math.max(60, (progress.readyAt - now) / 1000) + after;
+    else if (fresh && finishing) remaining = Math.max(60, (progress.step === 'montage' ? postS : Math.min(postS, 300)) - since) + after;
+    else {
+      late = staleEta || done + elapsed > total * 1.15;
+      remaining = Math.max(late ? 300 : 60, rest - elapsed);
+    }
+    if (j.overdue) late = true; // échéance passée, Kaggle n'a pas encore rendu son statut final
+    const cap = Math.max(60, runLimitS(j) + KAGGLE_TIMEOUT_MARGIN_S - elapsed) + (phase === 1 ? clipDeadline(after) : 0);
+    remaining = Math.round(Math.max(late ? 300 : 60, Math.min(remaining, cap)));
+    if (stopping) remaining = Math.min(remaining, CONTINUE_MIN_QUOTA_S);
+  } else if (!quotaWait) remaining = Math.round(aheadClips + rest + 60);
+  return {
+    entry: {
+      jobId: j.id, kind: j.kind, target: j.target, status: j.status, held: false, remainingSeconds: remaining, totalSeconds: total,
+      startedAt: j.startedAt || null, machine: machineOf(j), waitingCapacity, late, phase, progress,
+      quotaWait, startsAt: quotaWait ? j.quotaWait.resetAt : null, stopping,
+    },
+    add: j.status === 'running' || stopping ? remaining : rest,
+  };
+}
+
+// Titre d'une chanson importée tiré du nom de fichier : sans extension, numéro de piste, « Artiste - »,
+// tirets bas ni mention de plateforme (« (Official Video) »). « 99 Luftballons » garde son nombre.
+export function cleanImportTitle(fileName) {
+  let s = String(fileName || '').replace(/\.[a-z0-9]{2,4}$/i, '').trim();
+  s = s.replace(/^(?:(?:track|piste)[\s_]*\d{1,3}|\d{1,3}(?=[\s_]*[-–—._)])|0\d(?=[\s_]))[\s_]*[-–—._):]*[\s_]*/i, '');
+  s = s.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim();
+  s = s.replace(/\s+[-–—]\s+(?:remaster(?:ed)?|live|version|radio edit|edit|mix)\b[^-–—]*$/i, '');
+  s = s.replace(/\s*[([](?:official|officiel|officielle|clip|lyrics?|paroles|audio|vid[eé]o|hd|hq|4k|remaster(?:ed)?)[^)\]]*[)\]]\s*$/i, '');
+  const parts = s.split(/\s+[-–—]\s+/);
+  if (parts.length > 1 && parts.slice(1).join('').trim()) s = parts.slice(1).join(' - ');
+  return clampText(s.replace(/^[\s\-–—.]+|[\s\-–—.]+$/g, ''), 80);
 }
 
 export function estimateKey(job) {

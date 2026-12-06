@@ -3,6 +3,7 @@ import { api, ApiError, login, session, upload } from './api.js';
 import { STYLES, VISUALS, clipSeconds, clock, cover, dateFr, esc, icon, iso, labelOf, lyricsHtml, minutes, morph, shortEta, smoothDetails, toast } from './ui.js';
 import { LANGUAGES, MAX_MIX_IDEAS, MIX_LANGUAGES, cleanLang, deLang, ideasFor, inferMix, langName, langSummary, mainDir, mixExpressionCount, phraseKey } from './langues.js';
 import { cleanTiming, syncLyrics } from './synchro.js';
+import { KEYS_FIRST, activeQueue, cap, cleanImportTitle, clipStage, clipsLeft, importLanguage, karaokeOf, keysGridHtml, lyricsHeader, quotaTooLow, readyAtOf, readyFr, stageBars, stagesHtml, startsFr } from './clip.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#vue');
@@ -19,6 +20,7 @@ async function refresh(force = false) {
     const prev = state;
     state = await api('/api/state');
     lastFetch = Date.now();
+    state.fetchedAt = lastFetch; // les restes de la file sont comptés depuis cet instant (horloge du téléphone)
     notifyChanges(prev, state);
     schedulePoll();
     updateDot();
@@ -31,7 +33,7 @@ async function refresh(force = false) {
 function schedulePoll() {
   clearTimeout(pollTimer);
   if (!state || document.hidden) return;
-  const busy = state.queue && state.queue.length;
+  const busy = activeQueue(state.queue).length;
   pollTimer = setTimeout(async () => {
     await refresh(true);
     rerender();
@@ -52,24 +54,33 @@ function notifyChanges(prev, next) {
   if (!prev) return;
   for (const c of next.creations) {
     const before = prev.creations.find((p) => p.id === c.id);
-    if (!before || before.status === c.status) continue;
+    if (!before) continue;
+    // Fin de la première étape d'un clip : ses images clés sont visibles avant l'animation.
+    const keysNow = c.kind === 'clip' && c.status === 'pending' && c.images && c.images.count;
+    if (keysNow && !(before.images && before.images.count)) {
+      alertUser('Les images de ton clip sont prêtes : viens les voir !');
+      continue;
+    }
+    if (before.status === c.status) continue;
     const msg = {
       lyrics_ready: `Les paroles de «\u00a0${iso(c.title || 'ta chanson')}\u00a0» sont prêtes\u00a0!`,
       ready: c.kind === 'clip' ? `Le clip de «\u00a0${iso(c.title)}\u00a0» est prêt\u00a0!` : `«\u00a0${iso(c.title)}\u00a0» est prête, tu peux l'écouter\u00a0!`,
       error: 'Une création a rencontré un souci.',
     }[c.status];
-    if (msg) {
-      toast(msg, 6000);
-      if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
-      if (document.hidden && 'Notification' in window && Notification.permission === 'granted') new Notification('Vocalia', { body: msg, icon: 'icons/icon-192.png' });
-    }
+    if (msg) alertUser(msg);
   }
+}
+
+function alertUser(msg) {
+  toast(msg, 6000);
+  if (navigator.vibrate) navigator.vibrate([60, 40, 60]);
+  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') new Notification('Vocalia', { body: msg, icon: 'icons/icon-192.png' });
 }
 
 function updateDot() {
   const dot = $('.tabbar .dot');
-  if (dot) dot.hidden = !(state && state.queue.length);
-  const busy = state && state.queue.length;
+  const busy = !!state && activeQueue(state.queue).length > 0;
+  if (dot) dot.hidden = !busy;
   document.title = busy ? 'Vocalia · en cours…' : 'Vocalia';
 }
 
@@ -99,6 +110,7 @@ async function router() {
   }
   clearInterval(current.timer);
   syncLyrics(null); // détache les paroles synchronisées de la page précédente
+  closeViewer(); // image d'un clip ouverte en grand
   current = { name: hash, key: null, dirty: false, timer: null };
   if (logged && !state) {
     view.innerHTML = '<div class="waiting" style="padding-top:20vh"><div class="vinyl" style="width:120px"></div></div>';
@@ -612,6 +624,166 @@ function errorBlock(c) {
     <button class="btn btn-ghost" data-act="delete">${icon('trash')} Supprimer</button></div>`;
 }
 
+// ---------- Clip en cours : étapes, heure de fin, départ différé ----------
+const visualColor = (c) => (VISUALS.find((v) => v[0] === c.request?.visualStyle) || [0, 0, 0, '#ff6a55'])[3];
+const otherClipRunning = (c) => !!(state && state.queue.some((q) => q.kind === 'clip' && q.target !== c.id && q.status === 'running'));
+
+// Ce qui change pendant le calcul (relu à chaque mise à jour, sans redessiner la page) : heure de fin, phrase de
+// l'étape en cours, barres des étapes.
+function clipLive(c, job) {
+  const running = !!job && job.status === 'running';
+  const st = clipStage(job, c);
+  const readyAt = readyAtOf(job, state.fetchedAt);
+  let eta = readyAt ? cap(readyFr(readyAt, Date.now())) : 'Bientôt';
+  let line = st.text;
+  if (!running) line = otherClipRunning(c) ? 'Il partira juste après le clip en cours.' : 'Il va partir dans un instant.';
+  else if (job.late) {
+    eta = 'Bientôt';
+    line = 'Ça prend plus longtemps que prévu : ton clip arrive dès que possible.';
+  }
+  return { eta, line, st, running };
+}
+
+function clipWaitBlock(c, job) {
+  if (job && (job.held || job.waitingCapacity)) return waitingBlock(c, job, 'Ton clip');
+  const color = visualColor(c);
+  const small = c.images && c.images.count ? ' small' : ''; // les images clés passent alors au premier plan
+  if (job && job.quotaWait) {
+    // Réserve de la semaine presque vide : le Worker garde le clip jusqu'à la remise à zéro (startsAt).
+    const when = startsFr(job.startsAt, Date.now());
+    return `
+    <div class="waiting">
+      <div class="vinyl still${small}" style="--label:${color}"></div>
+      <p class="eyebrow">${when ? 'Ton clip partira' : 'Ton clip attend son tour'}</p>
+      <p class="eta clip-eta">${esc(when ? cap(when) : 'Bientôt')}</p>
+      <p class="muted">La réserve de la semaine est presque vide&nbsp;: on garde ce qui reste pour tes chansons. Tu n'as rien à faire, ton clip partira tout seul.</p>
+      <p class="muted small">Tu peux fermer cette page&nbsp;: tout est gardé dans «&nbsp;Mes créations&nbsp;».</p>
+    </div>`;
+  }
+  const live = clipLive(c, job);
+  return `
+    <div class="waiting clip-wait">
+      <div class="vinyl${small}${live.running ? '' : ' still'}" style="--label:${color}"></div>
+      <p class="eyebrow"><span class="bars"><i></i><i></i><i></i></span>${live.running ? 'En cours de création' : 'Dans la file d\'attente'}</p>
+      <div class="clip-live" data-clip-live aria-live="polite" aria-atomic="true">
+        <p class="eta clip-eta">${esc(live.eta)}</p>
+        <p class="clip-now">${esc(live.line)}</p>
+      </div>
+      ${stagesHtml(live.st, live.running)}
+      <p class="muted small">Tu peux fermer cette page&nbsp;: tout est gardé dans «&nbsp;Mes créations&nbsp;».</p>
+    </div>`;
+}
+
+function updateClipLive(c, job) {
+  const box = view.querySelector('[data-clip-live]');
+  if (!box) return;
+  const live = clipLive(c, job);
+  const set = (el, text) => { if (el && el.textContent !== text) el.textContent = text; };
+  set(box.querySelector('.clip-eta'), live.eta);
+  set(box.querySelector('.clip-now'), live.line);
+  const bars = stageBars(live.st, live.running);
+  view.querySelectorAll('.stages li').forEach((li, i) => {
+    const [cls, w] = bars[i];
+    if (li.className !== cls) {
+      li.className = cls;
+      if (cls === 'now') li.setAttribute('aria-current', 'step');
+      else li.removeAttribute('aria-current');
+      set(li.querySelector('.sr-only'), cls === 'done' ? ' : terminé' : cls === 'now' ? ' : en cours' : '');
+    }
+    const bar = li.querySelector('.bar > span');
+    if (bar) bar.style.width = `${w}%`;
+  });
+}
+
+// Statut court d'un clip en cours dans « Mes créations » : « Plan 12 sur 31 · prêt vers 17 h 40 ».
+function clipStatusText(c, job) {
+  if (!job) return 'Clip en cours';
+  if (job.held) return 'Clip demandé';
+  if (job.quotaWait) {
+    const when = startsFr(job.startsAt, Date.now());
+    return `Clip en attente · part ${when || 'bientôt'}`;
+  }
+  if (job.waitingCapacity) return 'Clip en attente d\'une machine';
+  const ready = job.late ? 'bientôt' : readyFr(readyAtOf(job, state.fetchedAt), Date.now());
+  if (job.status !== 'running') return `Clip en attente${ready ? ` · ${ready}` : ''}`;
+  const st = clipStage(job, c);
+  return `${st.count ? st.text : 'Clip en cours'}${ready ? ` · ${ready}` : ''}`;
+}
+
+// ---------- Images clés d'un clip (dès la fin de la première étape) ----------
+const keysOpen = new Set(); // clips dont elle a demandé à voir toutes les images
+
+function keysSection(c, mode) {
+  const n = (c.media && c.media.keys && c.media.keys.length) || 0;
+  if (!n) return '';
+  const grid = keysGridHtml(c, { all: keysOpen.has(c.id) });
+  if (mode === 'ready') {
+    return `<details class="disclosure keys-box"><summary><span>Les images de ton clip<small>${n > 1 ? `Les ${n} images dessinées` : 'L\'image dessinée'} avant l'animation.</small></span></summary>
+      <div class="disclosure-body">${grid}</div></details>`;
+  }
+  const intro = mode === 'error'
+    ? 'Elles sont gardées&nbsp;: si tu réessaies, Vocalia repart de là.'
+    : 'Vocalia est en train de les animer. Touche une image pour la voir en grand.';
+  return `<section class="keys" aria-labelledby="keys-title">
+      <h2 id="keys-title">${mode === 'error' ? 'Les images de ton clip' : 'Voici les images de ton clip'}</h2>
+      <p class="muted small">${intro}</p>${grid}</section>`;
+}
+
+// Image en grand (fenêtre par-dessus la page) : précédente, suivante, fermer ; Échap ou toucher le fond ferme.
+let viewer = null;
+function showKey(i) {
+  const n = viewer.keys.length;
+  viewer.i = ((i % n) + n) % n;
+  const img = viewer.el.querySelector('img');
+  img.src = viewer.keys[viewer.i];
+  img.alt = `Image ${viewer.i + 1} sur ${n} de ton clip`;
+  viewer.el.querySelector('.viewer-count').textContent = `${viewer.i + 1} sur ${n}`;
+}
+function openViewer(c, i) {
+  const keys = (c.media && c.media.keys) || [];
+  if (!keys.length || typeof HTMLDialogElement !== 'function') return;
+  if (!viewer) {
+    const el = document.createElement('dialog');
+    el.className = 'viewer';
+    el.setAttribute('aria-label', 'Image de ton clip');
+    el.innerHTML = `<img alt="" decoding="async">
+      <div class="viewer-bar">
+        <button type="button" class="icon-btn" data-v="prev" aria-label="Image précédente">${icon('back')}</button>
+        <span class="viewer-count"></span>
+        <button type="button" class="icon-btn" data-v="next" aria-label="Image suivante">${icon('back', 'flip')}</button>
+        <button type="button" class="btn btn-soft btn-sm" data-v="close">${icon('close')} Fermer</button>
+      </div>`;
+    document.body.appendChild(el);
+    el.addEventListener('click', (e) => {
+      if (e.target === el) return el.close(); // toucher le fond
+      const b = e.target.closest('[data-v]');
+      if (!b) return undefined;
+      if (b.dataset.v === 'close') return el.close();
+      return showKey(viewer.i + (b.dataset.v === 'next' ? 1 : -1));
+    });
+    el.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      showKey(viewer.i + (e.key === 'ArrowRight' ? 1 : -1));
+    });
+    viewer = { el, keys: [], i: 0 };
+  }
+  viewer.keys = keys;
+  viewer.el.classList.toggle('tall', c.request?.format === '9:16');
+  showKey(i);
+  viewer.el.showModal();
+}
+const closeViewer = () => { if (viewer && viewer.el.open) viewer.el.close(); };
+
+// Image clé pas (encore) disponible : vignette neutre plutôt qu'une image cassée.
+view.addEventListener('error', (e) => {
+  const key = e.target && e.target.tagName === 'IMG' && e.target.closest('.key');
+  if (key) {
+    key.classList.add('broken');
+    key.disabled = true;
+  }
+}, true);
+
 // ---------- Page d'une chanson ----------
 // Traduction française écrite par le parolier pour une chanson chantée en hébreu : pour comprendre ce qui est chanté.
 function translationHtml(c, heading = 'h2') {
@@ -803,8 +975,11 @@ async function share(c, btn) {
 // dans moins d'une heure (la position d'écoute est gardée).
 function freshenMedia(c) {
   if (!c || c.status !== 'ready' || !c.media) return;
-  const dl = view.querySelector('a[download]');
-  if (dl && c.media.download) dl.href = c.media.download;
+  // Liens de téléchargement (clip : avec et sans les paroles) ; data-media nomme le lien signé à reprendre.
+  for (const a of view.querySelectorAll('a[download]')) {
+    const fresh = c.media[a.dataset.media || 'download'];
+    if (fresh) a.href = fresh;
+  }
   const el = view.querySelector('.player audio, video.clip');
   const fresh = c.media.audio || c.media.video;
   if (!el || !fresh || !el.paused) return;
@@ -907,6 +1082,11 @@ function clipNotice(sec) {
   if (state.clipsReady === false) {
     return 'La fabrication des clips est encore en préparation&nbsp;: ta demande sera gardée et partira toute seule dès que ce sera prêt.';
   }
+  // Même règle que le Worker (réserve gardée pour les chansons) : prévenir avant plutôt que surprendre après.
+  const when = quotaTooLow(state.quota, sec) ? startsFr(state.quotaResetAt, Date.now()) : '';
+  if (when) {
+    return `La réserve de la semaine est presque vide&nbsp;: ton clip partira <b>${esc(when)}</b>, tout seul, et sera prêt environ ${minutes(sec).replace(/^environ /, '')} plus tard. Tu pourras fermer la page, il t'attendra dans «&nbsp;Mes créations&nbsp;».`;
+  }
   return `Un clip demande beaucoup de calcul&nbsp;: il sera prêt dans <b>${minutes(sec)}</b>. Tu pourras fermer la page, il t'attendra dans «&nbsp;Mes créations&nbsp;».`;
 }
 
@@ -966,9 +1146,30 @@ function audioDuration(file) {
   });
 }
 
+// Bloc « Les paroles, si tu les as » de l'import : paroles facultatives et langue chantée (facultative aussi).
+function importLyricsHtml() {
+  const chip = (k, label, on) => `<button type="button" class="chip" data-implang="${k}" aria-pressed="${on}">${esc(label)}</button>`;
+  return `
+        <details class="disclosure" id="imp-lyrics-box">
+          <summary><span>Les paroles, si tu les as<small id="imp-lyrics-now">Facultatif&nbsp;: le clip pourra les afficher au bon moment.</small></span></summary>
+          <div class="disclosure-body">
+            <label class="field">Les paroles
+              <span class="hint">Copie-les ou écris-les ici, une ligne par vers. Pas besoin qu'elles soient parfaites.</span>
+              <textarea id="imp-lyrics" maxlength="4000" rows="8" dir="auto" placeholder="Exemple :&#10;Sous le ciel de Paris&#10;S'envole une chanson"></textarea>
+            </label>
+            <div id="imp-lang" hidden>
+              <h3>Elle est chantée en…</h3>
+              <div class="chips" role="group" aria-label="Langue de la chanson">${chip('', 'Je ne sais pas', true)}${LANGUAGES.map(([k, l]) => chip(k, l, false)).join('')}</div>
+              <p class="hint">Facultatif&nbsp;: sinon, Vocalia la reconnaît toute seule.</p>
+            </div>
+          </div>
+        </details>`;
+}
+
 function viewImport() {
   const d = clipDraft();
   let picked = null; // { file, type, duration, url }
+  let impLang = ''; // langue chantée choisie ('' : Vocalia la reconnaît)
   const clipEst = (dur) => clipSeconds(state.estimates, dur);
   render(`
     <a class="back" href="#/creer">${icon('back')} Créer</a>
@@ -987,6 +1188,7 @@ function viewImport() {
       <div id="picked" hidden class="stack">
         <div class="player" id="preview"></div>
         <label class="field">Titre de la chanson<input type="text" id="imp-title" maxlength="80" dir="auto"></label>
+        ${importLyricsHtml()}
       </div>
       ${clipOptionsHtml(d, 'Exemple : des amis qui dansent dans une guinguette au bord de l\'eau, des lampions, une nuit d\'été.')}
       <div class="notice info" id="imp-est">${clipNotice(clipEst(null))}</div>
@@ -1015,15 +1217,34 @@ function viewImport() {
     $('#preview').outerHTML = playerHtml({ media: { audio: picked.url }, audio: { durationS: duration } }).replace('<div class="player">', '<div class="player" id="preview">');
     wirePlayer();
     const title = $('#imp-title');
-    if (!title.value) title.value = file.name.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[_]+/g, ' ').trim().slice(0, 80);
+    // Même nettoyage que le Worker : numéro de piste, « Artiste - », tirets bas…
+    if (!title.value) title.value = cleanImportTitle(file.name);
     $('#imp-est').innerHTML = clipNotice(clipEst(duration));
     goBtn.disabled = false;
   };
+  const lyricsArea = $('#imp-lyrics');
+  const lyricsNow = () => {
+    const n = lyricsArea.value.split('\n').filter((l) => l.trim()).length;
+    // Le choix de la langue n'apparaît qu'avec des paroles : sans elles, Vocalia la reconnaît toute seule.
+    $('#imp-lang').hidden = !n;
+    const lang = importLanguage(lyricsArea.value, impLang);
+    const parts = [n ? `${n} ligne${n > 1 ? 's' : ''} de paroles` : '', lang ? `chantée en ${langName(lang)}` : ''].filter(Boolean);
+    $('#imp-lyrics-now').innerHTML = parts.length ? esc(cap(parts.join(', '))) : 'Facultatif&nbsp;: le clip pourra les afficher au bon moment.';
+  };
+  lyricsArea.oninput = lyricsNow;
   view.onclick = async (e) => {
     const t = e.target.closest('button');
     if (!t || clipOptionClick(t, d)) return;
+    if (t.dataset.implang !== undefined) {
+      impLang = t.dataset.implang;
+      for (const b of view.querySelectorAll('[data-implang]')) b.setAttribute('aria-pressed', b === t);
+      lyricsNow();
+      return;
+    }
     if (t.dataset.act !== 'go' || !picked) return;
     d.description = $('#clip-desc').value;
+    // Paroles courtes : dans l'en-tête de l'envoi ; longues : envoyées juste après (voir lyricsHeader).
+    const lyrics = lyricsHeader(lyricsArea.value);
     const box = $('#upload');
     const bar = $('#up-bar');
     t.disabled = true;
@@ -1035,6 +1256,8 @@ function viewImport() {
         'x-title': encodeURIComponent($('#imp-title').value.trim()),
         'x-file-name': encodeURIComponent(picked.file.name),
         'x-duration': picked.duration ? String(Math.round(picked.duration)) : '',
+        'x-lyrics': lyrics.header,
+        'x-language': importLanguage(lyricsArea.value, impLang),
       }, (p) => {
         bar.style.width = `${Math.max(2, Math.round(p * 100))}%`;
         $('#up-text').textContent = p < 1 ? `Envoi de la chanson… ${Math.round(p * 100)} %` : 'Presque fini…';
@@ -1046,6 +1269,10 @@ function viewImport() {
       return;
     }
     try {
+      if (lyrics.later) {
+        $('#up-text').textContent = 'Envoi des paroles…';
+        await api(`/api/songs/${song.id}`, { method: 'PUT', body: { lyrics: lyrics.later } });
+      }
       const clip = await api(`/api/songs/${song.id}/clips`, { method: 'POST', body: d });
       URL.revokeObjectURL(picked.url);
       await refresh(true);
@@ -1063,30 +1290,45 @@ function viewClip(id, fromPoll = false) {
   const c = find(id);
   if (!c) return render(`<a class="back" href="#/creations">${icon('back')} Mes créations</a><div class="empty"><h2>Clip introuvable</h2></div>`, `none-${id}`);
   const job = jobFor(c);
-  const key = `${c.id}-${c.status}-${c.updatedAt}-${job ? `${job.status}-${job.machine}-${job.waitingCapacity}` : ''}`;
+  // L'avancement (plan, heure de fin) se met à jour sans redessiner la page (voir updateClipLive).
+  const key = [c.id, c.status, c.updatedAt, (c.media?.keys || []).length,
+    job ? [job.status, job.machine, job.waitingCapacity, job.held, job.late, job.quotaWait, job.startsAt].join('-') : ''].join('|');
   const song = find(c.songId);
   // Même contenu qu'avant (mise à jour automatique) : on ne redessine pas, on rafraîchit seulement les liens.
-  if (fromPoll && current.key === key) freshenMedia(c);
-  else {
+  if (fromPoll && current.key === key) {
+    freshenMedia(c);
+    updateClipLive(c, job);
+  } else {
     let html = `<a class="back" href="#/chanson/${c.songId}">${icon('back')} <bdi>${esc(song ? song.title : 'La chanson')}</bdi></a>`;
     if (c.status === 'pending') {
-      html += `<div class="page-head"><p class="eyebrow">Clip · ${labelOf(VISUALS, c.request.visualStyle)}</p><h1>Ton clip <em>se tourne</em></h1></div>${waitingBlock(c, job, 'Ton clip')}`;
+      html += `<div class="page-head"><p class="eyebrow">Clip · ${labelOf(VISUALS, c.request.visualStyle)}</p><h1>Ton clip <em>se tourne</em></h1></div>
+        ${clipWaitBlock(c, job)}${keysSection(c, 'pending')}`;
       render(html, key);
-      liveEta();
+      if (job && (job.held || job.waitingCapacity)) liveEta();
     } else if (c.status === 'ready') {
       const vertical = c.request.format === '9:16';
+      const karaoke = karaokeOf(c);
+      const dl = (k, label, cls) => `<a class="btn ${cls}" data-media="${k}" href="${esc(c.media?.[k] || '#')}" download>${icon('download')} ${label}</a>`;
       html += `
         <div class="page-head"><p class="eyebrow">Le clip</p><h1 dir="auto" style="font-size:clamp(2rem,8vw,3rem)">${esc(c.title)}</h1>
         <p class="muted">${labelOf(VISUALS, c.request.visualStyle)} · ${vertical ? 'vertical' : 'horizontal'} · ${dateFr(c.createdAt)}</p></div>
         <video class="clip" controls playsinline preload="metadata" ${c.media?.poster ? `poster="${esc(c.media.poster)}"` : ''} src="${esc(c.media?.video || '')}" ${vertical ? 'style="max-width:420px;margin:0 auto;display:block"' : ''}></video>
+        ${karaoke === 'missed' ? '<p class="notice info small kar-note">Les paroles n\'ont pas pu être placées au bon moment&nbsp;: le clip est sans sous-titres.</p>' : ''}
+        ${karaoke === 'both' ? `
+        <div class="btn-stack" style="margin-top:14px">
+          ${dl('download', 'Télécharger avec les paroles', 'btn-main')}
+          ${dl('plainDownload', 'Télécharger sans les paroles', 'btn-soft')}
+          <button class="btn btn-ghost" data-act="share">${icon('share')} Partager</button>
+        </div>` : `
         <div class="btn-row" style="margin-top:14px">
-          <a class="btn btn-main" href="${esc(c.media?.download || '#')}" download>${icon('download')} Télécharger</a>
+          ${dl('download', 'Télécharger', 'btn-main')}
           <button class="btn btn-soft" data-act="share">${icon('share')} Partager</button>
-        </div>
+        </div>`}
+        ${keysSection(c, 'ready')}
         <p style="text-align:center;margin-top:24px"><button class="skip-link" data-act="delete">Supprimer ce clip</button></p>`;
       render(html, key);
     } else {
-      html += `<div class="page-head"><h1>Ton clip</h1></div>${errorBlock(c)}`;
+      html += `<div class="page-head"><h1>Ton clip</h1></div>${errorBlock(c)}${keysSection(c, 'error')}`;
       render(html, key);
     }
   }
@@ -1094,6 +1336,19 @@ function viewClip(id, fromPoll = false) {
   view.onclick = async (e) => {
     const t = e.target.closest('button');
     if (!t) return;
+    if (t.dataset.key !== undefined) {
+      openViewer(c, +t.dataset.key);
+      return;
+    }
+    if (t.dataset.act === 'more-keys') {
+      keysOpen.add(c.id);
+      const box = t.parentElement;
+      box.querySelector('.key-grid').outerHTML = keysGridHtml(c, { all: true });
+      t.remove();
+      const first = box.querySelectorAll('.key')[KEYS_FIRST];
+      if (first) first.focus();
+      return;
+    }
     if (t.dataset.act === 'retry') await guard(t, async () => { await api(`/api/creations/${id}/retry`, { method: 'POST' }); await refresh(true); viewClip(id); });
     if (t.dataset.act === 'delete') await removeCreation(t, c);
     if (t.dataset.act === 'share') await share(c, t);
@@ -1104,6 +1359,7 @@ function viewClip(id, fromPoll = false) {
 function statusOf(c) {
   const job = jobFor(c);
   const eta = !job ? '' : job.waitingCapacity ? ' · en attente d\'une machine' : ` · ${job.late ? 'bientôt' : shortEta(job.remainingSeconds)}`;
+  if (c.kind === 'clip' && c.status === 'pending') return `<span class="status wait"><span class="bars"><i></i><i></i><i></i></span>${esc(clipStatusText(c, job))}</span>`;
   switch (c.status) {
     case 'lyrics_pending': return `<span class="status wait"><span class="bars"><i></i><i></i><i></i></span>Paroles en cours${eta}</span>`;
     case 'lyrics_ready': return '<span class="status">Paroles à valider</span>';
@@ -1126,7 +1382,9 @@ function itemHtml(c) {
 
 function viewLibrary(_, fromPoll = false) {
   const items = state ? state.creations : [];
-  const key = `lib-${items.map((c) => c.id + c.status + c.updatedAt).join('|')}-${(state?.queue || []).map((q) => q.status + (q.waitingCapacity ? 'w' : '')).join()}`;
+  // Clips en cours : leur statut (plan, heure de fin) fait partie de la clé, la liste se met à jour quand il change.
+  const clipsNow = items.filter((c) => c.kind === 'clip' && c.status === 'pending').map(statusOf).join();
+  const key = `lib-${items.map((c) => c.id + c.status + c.updatedAt).join('|')}-${(state?.queue || []).map((q) => q.status + (q.waitingCapacity ? 'w' : '')).join()}-${clipsNow}`;
   if (fromPoll && current.key === key) return;
   const songs = items.filter((c) => c.kind === 'song');
   const clipsOf = (s) => items.filter((c) => c.kind === 'clip' && c.songId === s.id);
@@ -1152,12 +1410,18 @@ function viewHelp(_, fromPoll = false) {
   let quota = '';
   if (q && q.totalHours) {
     const left = Math.max(0, q.totalHours - q.usedHours);
-    const songs = Math.floor((left * 3600) / (est['song:standard'] || 720));
-    const clips = Math.floor((left * 3600) / clipSeconds(est, 180));
+    const songs = Math.floor((left * 3600) / (est['song:standard'] || 840));
+    // Comme le Worker : un clip ne part que s'il reste assez pour lui et pour les chansons de la semaine.
+    const clips = clipsLeft(left * 3600, clipSeconds(est, 180));
     const reset = q.refreshAt ? new Date(q.refreshAt).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) : 'samedi';
+    const when = startsFr(state.quotaResetAt, Date.now());
     quota = `<div class="card"><h2>Ta réserve de la semaine</h2>
       <div class="meter" aria-hidden="true"><span style="width:${Math.min(100, (100 * left) / q.totalHours)}%"></span></div>
-      <p style="margin-top:12px">Il te reste de quoi faire environ <b>${songs} chansons</b> ou <b>${clips} clip${clips > 1 ? 's' : ''}</b> de 3 minutes. La réserve se remplit à nouveau ${esc(reset)}.</p></div>`;
+      <p style="margin-top:12px">${state.clipsReady === false
+        ? `Il te reste de quoi faire environ <b>${songs} chanson${songs > 1 ? 's' : ''}</b>. La réserve se remplit à nouveau ${esc(reset)}.`
+        : clips
+        ? `Il te reste de quoi faire environ <b>${songs} chansons</b> ou <b>${clips} clip${clips > 1 ? 's' : ''}</b> de 3 minutes. La réserve se remplit à nouveau ${esc(reset)}.`
+        : `Il te reste de quoi faire environ <b>${songs} chanson${songs > 1 ? 's' : ''}</b>. Pour un clip, la réserve est trop juste cette semaine&nbsp;: un clip demandé maintenant partira tout seul ${esc(when || reset)}.`}</p></div>`;
   }
   // Les questions ouvertes restent ouvertes quand la page se met à jour toute seule.
   const opened = [...view.querySelectorAll('.faq details')].map((el) => el.open && !el.classList.contains('is-closing'));
@@ -1166,13 +1430,18 @@ function viewHelp(_, fromPoll = false) {
     <div class="stack">
       ${quota}
       <div class="faq">
-        <details open><summary>Créer une chanson</summary><p>Va dans «&nbsp;Créer&nbsp;», raconte en quelques mots pour qui et pour quelle occasion, choisis un style et une voix si tu veux. Vocalia écrit des paroles, tu les relis, tu peux les changer, puis la musique se crée. Une chanson prend ${minutes(est['song:standard'] || 720)}.</p></details>
+        <details open><summary>Créer une chanson</summary><p>Va dans «&nbsp;Créer&nbsp;», raconte en quelques mots pour qui et pour quelle occasion, choisis un style et une voix si tu veux. Vocalia écrit des paroles, tu les relis, tu peux les changer, puis la musique se crée. Une chanson prend ${minutes(est['song:standard'] || 840)}.</p></details>
         <details><summary>Créer un clip vidéo</summary><p>Depuis une chanson terminée, appuie sur «&nbsp;Créer le clip vidéo&nbsp;». Choisis le style des images et le format (vertical pour WhatsApp). Un clip demande beaucoup de calcul&nbsp;: compte ${minutes(clipSeconds(est, 180))} pour une chanson de 3 minutes.</p></details>
+        <details><summary>Suivre un clip en cours</summary>
+          <p>Un clip se fait en trois étapes&nbsp;: les images, l'animation, puis le montage. La page du clip te dit où il en est (par exemple «&nbsp;Plan 12 sur 31&nbsp;») et à quelle heure il sera prêt.</p>
+          <p>Au bout d'une demi-heure environ, tu peux déjà regarder les images de ton clip, pendant que Vocalia les anime.</p>
+          <p>Si la réserve de la semaine est presque vide, ton clip attend qu'elle se remplisse à nouveau&nbsp;: la page t'indique quand il partira. Tu n'as rien à faire.</p></details>
+        <details><summary>Le clip avec ou sans les paroles</summary><p>Quand les paroles s'affichent dans le clip, tu peux télécharger les deux versions&nbsp;: «&nbsp;avec les paroles&nbsp;» pour chanter, «&nbsp;sans les paroles&nbsp;» si tu préfères juste les images. Si Vocalia n'arrive pas à placer les paroles au bon moment, le clip est simplement sans sous-titres.</p></details>
         <details><summary>Mettre Vocalia sur l'écran d'accueil</summary>
           <p><b>iPhone</b>&nbsp;: dans Safari, touche le bouton Partager (le carré avec une flèche), puis «&nbsp;Sur l'écran d'accueil&nbsp;».</p>
           <p><b>Android</b>&nbsp;: dans Chrome, touche le menu ⋮ puis «&nbsp;Ajouter à l'écran d'accueil&nbsp;» ou «&nbsp;Installer l'application&nbsp;».</p>
           <button class="btn btn-soft btn-sm" id="install" hidden>Installer Vocalia</button></details>
-        <details><summary>Faire un clip avec ma propre chanson</summary><p>Dans «&nbsp;Créer&nbsp;», touche «&nbsp;Tu as déjà une chanson&nbsp;?&nbsp;», choisis ton fichier MP3 sur le téléphone, puis le style des images. La chanson est envoyée dans ton espace privé et le clip arrive quelques heures plus tard.</p></details>
+        <details><summary>Faire un clip avec ma propre chanson</summary><p>Dans «&nbsp;Créer&nbsp;», touche «&nbsp;Tu as déjà une chanson&nbsp;?&nbsp;», choisis ton fichier MP3 sur le téléphone, puis le style des images. Si tu as les paroles, colle-les dans «&nbsp;Les paroles, si tu les as&nbsp;»&nbsp;: le clip pourra les afficher au bon moment. La chanson est envoyée dans ton espace privé et le clip arrive quelques heures plus tard.</p></details>
         <details><summary>Chanter en hébreu ou mélanger les langues</summary>
           <p>À l'étape «&nbsp;Qui chante&nbsp;?&nbsp;», touche «&nbsp;Langue de la chanson&nbsp;». Tu peux faire chanter toute la chanson en hébreu, ou bien garder le français et glisser juste quelques mots d'une autre langue.</p>
           <p>Le plus simple&nbsp;: écris-le dans ta description, par exemple «&nbsp;une chanson sur Hanouka avec quelques mots d'hébreu&nbsp;». La chanson reste en français, avec quelques petites expressions (trois au plus) choisies selon le thème («&nbsp;'Hag 'Hanouka saméa'h&nbsp;» pour Hanouka, «&nbsp;Chana tova&nbsp;» pour Roch Hachana, «&nbsp;Mazal tov&nbsp;» pour un mariage…).</p>
@@ -1181,7 +1450,7 @@ function viewHelp(_, fromPoll = false) {
         <details><summary>Réécouter un passage de ta chanson</summary><p>Sur la page de ta chanson, touche une ligne des paroles&nbsp;: la musique repart à cet endroit. Pendant l'écoute, la ligne chantée s'allume. Si rien ne s'allume, les paroles restent simplement affichées.</p></details>
         <details><summary>Glisser des phrases dans une chanson</summary><p>À l'étape «&nbsp;Et les paroles&nbsp;?&nbsp;», écris une ou quelques phrases que tu aimerais entendre, une par ligne (par exemple «&nbsp;Joyeux anniversaire mamie Jeanne&nbsp;»). Vocalia les place dans la chanson, souvent dans le refrain.</p></details>
         <details><summary>Envoyer une chanson sur WhatsApp</summary><p>Sur la page de la chanson ou du clip, touche «&nbsp;Partager&nbsp;» puis choisis WhatsApp. Si ton téléphone ne le propose pas, touche «&nbsp;Télécharger&nbsp;» puis envoie le fichier depuis WhatsApp.</p></details>
-        <details><summary>Et si ça ne marche pas&nbsp;?</summary><p>Appuie sur «&nbsp;Réessayer&nbsp;». Si le souci continue, préviens Jonathan&nbsp;: rien n'est perdu.</p></details>
+        <details><summary>Et si ça ne marche pas&nbsp;?</summary><p>Appuie sur «&nbsp;Réessayer&nbsp;». Pour un clip, ce qui est déjà fait est gardé&nbsp;: Vocalia reprend là où il s'était arrêté. Si le souci continue, préviens Jonathan&nbsp;: rien n'est perdu.</p></details>
         <details><summary>Mes chansons sont-elles privées&nbsp;?</summary><p>Oui. Tes descriptions, paroles et chansons restent dans ton espace personnel, protégé par ton mot de passe. Elles ne servent à entraîner aucune intelligence artificielle.</p></details>
       </div>
       <button class="btn btn-ghost" id="logout">${icon('logout')} Se déconnecter</button>

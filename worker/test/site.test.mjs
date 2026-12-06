@@ -1,7 +1,7 @@
 // Le site applique les mêmes règles que le Worker : mélange déduit de la description (inferMix), vers chantés et
 // horodatages des paroles synchronisées. Il propose aussi des idées d'expressions triées par pertinence.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { inferMix as workerInferMix, lyricVerses as workerVerses, sanitizeTiming } from '../src/engine.js';
 import { build, SOURCE, TARGET } from '../../scripts/site-lexique.mjs';
@@ -51,7 +51,9 @@ test('site : inferMix donne le même résultat que le Worker', () => {
 });
 
 test('site : aucune expression régulière avec « lookbehind » (vieux iPhone)', () => {
-  for (const f of ['langues.js', 'synchro.js', 'ui.js', 'app.js', 'api.js']) {
+  const files = readdirSync(new URL('../../site/js/', import.meta.url)).filter((f) => f.endsWith('.js'));
+  for (const f of ['langues.js', 'synchro.js', 'ui.js', 'app.js', 'api.js', 'clip.js']) assert.ok(files.includes(f), f);
+  for (const f of files) {
     const src = readFileSync(new URL(`../../site/js/${f}`, import.meta.url), 'utf8');
     assert.ok(!/\(\?<[!=]/.test(src), `lookbehind dans site/js/${f}`);
   }

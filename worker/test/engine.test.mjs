@@ -35,6 +35,7 @@ class FakeKaggle {
   async push(req) {
     this.pushAttempts += 1;
     if (this.pushErrors.length) throw this.pushErrors.shift();
+    if (this.pushHook) await this.pushHook(req); // ce qui arrive pendant l'appel à Kaggle
     this.pushes.push(req);
     this.versions[req.slug] = (this.versions[req.slug] || 0) + 1;
     this.statuses[req.slug] = { status: 'RUNNING' };
@@ -204,16 +205,26 @@ test('chanson importée : prête tout de suite, clip avec lien signé, suppressi
   const job = jobOf(push);
   assert.equal(job.audio.kind, 'url');
   assert.match(job.audio.url, /^https:\/\/api\.exemple\/api\/media\/imp0000001\/audio\?exp=\d+&sig=/);
-  clock.advance(3600);
+  // Phase 1 (images) : les paroles reconnues arrivent avec elle ; la phase 2 part seule.
+  clock.advance(1800);
   kaggle.statuses[clip.kernel] = { status: 'COMPLETE' };
-  kaggle.results[`${clip.kernel}/1`] = { ok: true, outputs: { video: 'clip.mp4' }, meta: { duration_s: 75, lyrics_transcribed: '[Verse]\nla la la' } };
+  kaggle.results[`${clip.kernel}/1`] = { ok: true, outputs: { keys: [] }, meta: { duration_s: 75, lyrics_transcribed: '[Verse]\nla la la' } };
+  await engine.tick();
+  assert.equal((await engine.get(clip.id)).status, 'pending');
+  assert.equal((await engine.get(song.id)).lyrics, '[Verse]\nla la la');
+  const phase2 = `${clip.kernel}-a`;
+  assert.equal(kaggle.pushes[1].slug, phase2);
+  assert.deepEqual(kaggle.pushes[1].kernelSources, [clip.kernel]); // sortie de la phase 1 montée, aucun poids configuré
+  assert.equal(jobOf(kaggle.pushes[1]).audio.kind, 'url');
+  clock.advance(3600);
+  kaggle.statuses[phase2] = { status: 'COMPLETE' };
+  kaggle.results[`${phase2}/1`] = { ok: true, outputs: { video: 'clip.mp4' }, meta: { duration_s: 75 } };
   await engine.tick();
   assert.equal((await engine.get(clip.id)).status, 'ready');
-  assert.equal((await engine.get(song.id)).lyrics, '[Verse]\nla la la');
   await engine.remove(song.id);
   await engine.tick();
   assert.deepEqual(files.removed, [song.id]);
-  assert.deepEqual(kaggle.removed, [clip.kernel]);
+  assert.deepEqual(kaggle.removed, [clip.kernel, phase2]);
 });
 
 test('clips pas encore prêts : demande gardée sans session GPU, lancée ensuite', async () => {
@@ -369,7 +380,7 @@ test('chanson importée : aucun mélange', async () => {
   const { engine } = setup();
   const song = await engine.importSong({ id: 'imp0000009', title: 'גם זו לטובה', fileName: 'a.mp3', mime: 'audio/mpeg', sizeBytes: 1000, durationS: 60 });
   assert.equal(song.request.mix, '');
-  assert.equal(song.request.language, 'fr');
+  assert.equal(song.request.language, null); // langue inconnue tant qu'elle ne l'a pas donnée (reconnue par le clip)
   assert.equal(song.title, 'גם זו לטובה');
 });
 
@@ -652,4 +663,108 @@ test('graphie du ח : transmise seulement si PRON_HET est réglée et valide', a
     await engine.tick();
     assert.deepEqual(jobOf(kaggle.pushes[0]).pron, want, String(het));
   }
+});
+
+test('suppression pendant le lancement chez Kaggle : job suivi jusqu’au bout, notebook supprimé à la fin de la session', async () => {
+  const { engine, kaggle, clock } = setup();
+  const s = await engine.createSong({ description: 'Une chanson pour un anniversaire' });
+  await engine.store.put('meta:jobsPurgedAt', clock.now()); // pas de resynchronisation quotidienne dans ce test
+  kaggle.pushHook = async () => {
+    kaggle.pushHook = null;
+    await engine.remove(s.id); // la mère supprime pendant SaveKernel
+    await engine.state(); // le site se rafraîchit aussitôt
+  };
+  await engine.tick();
+  const job = await engine.store.get(`j:${s.jobId}`);
+  assert.equal(job.status, 'running');
+  assert.equal(job.stop, true);
+  assert.ok((await engine.store.get('meta:active')).includes(job.id), 'le job lancé reste dans l’index');
+  assert.deepEqual(kaggle.removed, [], 'notebook gardé tant que la session tourne');
+  kaggle.statuses[s.kernel] = { status: 'COMPLETE' };
+  for (let i = 0; i < 20 && !kaggle.removed.length; i++) {
+    clock.advance(60);
+    await engine.tick();
+  }
+  assert.deepEqual(kaggle.removed, [s.kernel], 'notebook supprimé peu après la fin de la session, pas au bout de 14 h');
+  assert.notEqual((await engine.store.get(`j:${job.id}`)).status, 'running');
+});
+
+test('création supprimée pendant le lancement du job précédent : son job n’est jamais lancé', async () => {
+  const { engine, kaggle } = setup();
+  const a = await engine.createSong({ description: 'Première chanson' });
+  const b = await engine.createSong({ description: 'Deuxième chanson' });
+  kaggle.pushHook = async () => {
+    kaggle.pushHook = null;
+    await engine.remove(b.id);
+  };
+  await engine.tick();
+  assert.deepEqual(kaggle.pushes.map((p) => p.slug), [a.kernel]);
+});
+
+test('statut final périmé puis vraie session : le délai de lecture de result.json repart de la vraie fin', async () => {
+  const { engine, kaggle, clock } = setup();
+  const s = await engine.createSong({ lyrics: 'la la\nlo lo' });
+  kaggle.versions[s.kernel] = 1; // version 1 = paroles, déjà finie
+  await engine.generateSong(s.id);
+  await engine.tick(); // lancement de la version 2
+  kaggle.statuses[s.kernel] = { status: 'COMPLETE' }; // statut de la version 1, encore renvoyé par Kaggle
+  clock.advance(70);
+  await engine.tick();
+  clock.advance(60);
+  await engine.tick();
+  kaggle.statuses[s.kernel] = { status: 'RUNNING' };
+  for (let i = 0; i < 12; i++) {
+    clock.advance(60);
+    await engine.tick();
+  }
+  kaggle.statuses[s.kernel] = { status: 'COMPLETE' };
+  clock.advance(60);
+  await engine.tick(); // result.json pas encore listé
+  assert.notEqual((await engine.get(s.id)).status, 'error');
+  kaggle.results[`${s.kernel}/2`] = { ok: true, outputs: { audio: 'chanson.mp3' }, meta: { duration_s: 60 } };
+  clock.advance(120);
+  await engine.tick();
+  assert.equal((await engine.get(s.id)).status, 'ready');
+});
+
+test('index des jobs actifs resynchronisé : un job en attente absent de l’index finit par être lancé', async () => {
+  const { engine, kaggle, clock } = setup();
+  const s = await engine.createSong({ description: 'Une chanson' });
+  await engine.store.put('meta:active', []); // job écrit hors de l'index (autre version du Worker)
+  await engine.tick();
+  assert.equal(kaggle.pushes.length, 0);
+  clock.advance(25 * 3600);
+  await engine.tick(); // purge quotidienne : l'index est resynchronisé
+  await engine.tick();
+  assert.deepEqual(kaggle.pushes.map((p) => p.slug), [s.kernel]);
+});
+
+test('attente dans la file de Kaggle : ni « en retard » ni comptée dans la durée apprise', async () => {
+  const { engine, kaggle, clock } = setup();
+  const s = await engine.createSong({ lyrics: 'la la\nlo lo', duration: 'standard' });
+  await engine.generateSong(s.id);
+  await engine.tick(); // lancé chez Kaggle
+  kaggle.statuses[s.kernel] = { status: 'QUEUED' }; // pas de machine libre
+  for (let i = 0; i < 180; i++) {
+    clock.advance(60);
+    await engine.tick();
+  }
+  let q = (await engine.state()).queue.find((j) => j.target === s.id);
+  assert.equal(q.machine, 'waiting');
+  assert.equal(q.late, false, '3 h dans la file de Kaggle : pas « en retard »');
+  assert.equal(q.remainingSeconds, q.totalSeconds);
+  kaggle.statuses[s.kernel] = { status: 'RUNNING' };
+  for (let i = 0; i < 10; i++) {
+    clock.advance(60);
+    await engine.tick();
+  }
+  q = (await engine.state()).queue.find((j) => j.target === s.id);
+  assert.ok(q.remainingSeconds < q.totalSeconds && q.remainingSeconds > 60, `reste ${q.remainingSeconds} s sur ${q.totalSeconds}`);
+  kaggle.statuses[s.kernel] = { status: 'COMPLETE' };
+  kaggle.results[`${s.kernel}/1`] = { ok: true, outputs: { audio: 'chanson.mp3' }, meta: { duration_s: 180 } };
+  clock.advance(60);
+  await engine.tick();
+  assert.equal((await engine.get(s.id)).status, 'ready');
+  const learned = (await engine.state()).estimates['song:standard'];
+  assert.ok(learned < 900, `durée apprise ${learned} s : la file de Kaggle (3 h) n'y est pas`);
 });

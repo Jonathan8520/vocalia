@@ -23,9 +23,22 @@ export function b64encodeUtf8(text) {
   return btoa(s);
 }
 
+// Clé HMAC importée une seule fois par secret et par isolat (/api/state signe plusieurs liens par création, toutes
+// les 15 s : réimporter la clé à chaque signature coûtait du temps de calcul pour rien).
+// La clé résolue (CryptoKey) est gardée, pas la promesse : rien d'une requête n'attend sur une autre.
+const hmacKeys = new Map();
+async function hmacKey(secret) {
+  let key = hmacKeys.get(secret);
+  if (!key) {
+    key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    if (hmacKeys.size >= 8) hmacKeys.clear(); // quelques secrets au plus (session, tests)
+    hmacKeys.set(secret, key);
+  }
+  return key;
+}
+
 export async function hmac(secret, data) {
-  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(data)));
+  return b64url(await crypto.subtle.sign('HMAC', await hmacKey(secret), enc.encode(data)));
 }
 
 export function safeEqual(a, b) {

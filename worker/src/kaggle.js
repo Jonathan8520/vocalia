@@ -108,4 +108,12 @@ export class Kaggle {
   async remove(slug) {
     return this.call('kernels.KernelsApiService', 'DeleteKernel', { userName: this.user, kernelSlug: slug });
   }
+
+  // Arrêt d'une session en cours (kagglesdk 0.1.39 : CancelKernelSession, kernel_session_id entier). Aucune réponse
+  // de l'API utilisée ici (SaveKernel, GetKernelSessionStatus) ne donne cet identifiant : le Worker ne l'appelle
+  // que si le notebook l'a lui-même transmis (session_id dans son avancement).
+  async cancelSession(kernelSessionId) {
+    if (!Number.isSafeInteger(kernelSessionId) || kernelSessionId <= 0) throw new KaggleError('identifiant de session invalide', 400);
+    return this.call('kernels.KernelsApiService', 'CancelKernelSession', { kernelSessionId });
+  }
 }

@@ -1,0 +1,242 @@
+// Site, suivi d'un clip : mêmes règles que le Worker (estimation, titre d'un import, garde-fou de la réserve),
+// heures affichées dans le fuseau du téléphone, étapes sans jargon, images clés, karaoké.
+process.env.TZ = 'Europe/Paris'; // heures attendues ci-dessous : fuseau de Paris (changé plus bas pour Jérusalem)
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { clipSeconds as workerClipSeconds, cleanImportTitle as workerTitle, DEFAULT_ESTIMATES } from '../src/engine.js';
+import { clipSeconds } from '../../site/js/ui.js';
+import {
+  activeQueue, cap, cleanImportTitle, clipStage, clipsLeft, hourFr, importLanguage, karaokeOf, keysGridHtml, KEYS_FIRST, LYRICS_HEADER_MAX, lyricsHeader,
+  quotaTooLow, readyAtOf, readyFr, stageBars, stagesHtml, startsFr, whenFr,
+} from '../../site/js/clip.js';
+
+const at = (iso) => Date.parse(iso);
+const JARGON = /kaggle|gpu|quota|notebook|session|phase/i;
+
+// ---------- mêmes calculs que le Worker ----------
+
+test('estimation d’un clip : le site calcule comme le Worker (formule de départ, modèle mesuré, plafonds)', () => {
+  const ests = [
+    {}, null, DEFAULT_ESTIMATES, { 'clip:base': 1500, 'clip:minute': 3000 }, { 'clip:mesures': 1, 'clip:par_plan': 100 },
+    { 'clip:mesures': 2 }, { 'clip:mesures': 5, 'clip:base': 1380, 'clip:par_plan': 288, 'clip:post': 203 },
+    { 'clip:mesures': 3, 'clip:base': 2000, 'clip:par_plan': 900, 'clip:post': 600 }, // plafond de plans atteint
+    { 'clip:base': -5, 'clip:minute': 'x', 'clip:post': Infinity, 'clip:mesures': '2' },
+  ];
+  const durations = [null, undefined, 0, -3, 'abc', '150', 20, 30, 59.5, 60, 64, 90, 179.98, 180, 240, 300, 420, 480, 600];
+  for (const est of ests) for (const d of durations) assert.equal(clipSeconds(est, d), workerClipSeconds(est, d), `${JSON.stringify(est)} / ${d}`);
+  // Valeurs repères du document de conception (4.5, contrat 6) : 3 min → 4 h ; jamais plus de 7 h + finition × minutes.
+  assert.equal(clipSeconds({}, 180), 1200 + 4400 * 3);
+  assert.ok(clipSeconds({}, 480) <= 7 * 3600 + 190 * 8);
+});
+
+test('titre d’un import : le site nettoie le nom du fichier comme le Worker', () => {
+  const names = [
+    'Notre_chanson.mp3', '01 - Artiste - Ma chanson.mp3', '03_Joyeux_anniversaire.m4a', 'Track 07 - Ballade pour toi.wav',
+    '99 Luftballons.mp3', '2024.mp3', 'Goldman – Quand la musique est bonne (Official Video).mp3', 'Jean-Jacques.mp3',
+    '02. La vie en rose - Remastered 2011.flac', '1, 2, 3 soleil.ogg', '01 Mon titre.mp3', 'Artiste_-_Titre_lyrics.mp3', '', '.mp3',
+    'piste 4 - Notre valse.mp3', 'Notre valse (clip officiel).mp3', 'שיר_לאמא.mp3', 'Edith Piaf - La vie en rose [HD].mp3',
+    `${'a'.repeat(120)}.mp3`, 'Chanson - live at Olympia.wav', null, undefined, 'chanson.MP3', '  espaces  .m4a',
+  ];
+  for (const n of names) assert.equal(cleanImportTitle(n), workerTitle(n), String(n));
+  assert.equal(cleanImportTitle('01 - Artiste - Notre_valse.mp3'), 'Notre valse');
+});
+
+test('réserve de la semaine : un clip part seulement s’il reste 1,25 × sa durée + 2 h (comme le Worker)', () => {
+  const E = 4 * 3600;
+  assert.equal(clipsLeft(1.25 * E + 7200, E), 1); // limite exacte : il part
+  assert.equal(clipsLeft(1.25 * E + 7199, E), 0);
+  assert.equal(clipsLeft(1.25 * E + 7200 + E, E), 2); // le deuxième part si la réserve tient encore après le premier
+  assert.equal(clipsLeft(30 * 3600, E), 6); // 30 h : le 6e part encore avec 10 h restantes, pas le 7e (6 h)
+  assert.equal(clipsLeft(0, E), 0);
+  assert.equal(clipsLeft(NaN, E), 0);
+  assert.equal(quotaTooLow({ usedHours: 27, totalHours: 30 }, E), true);
+  assert.equal(quotaTooLow({ usedHours: 7.5, totalHours: 30 }, E), false);
+  assert.equal(quotaTooLow({ usedHours: 23, totalHours: 30 }, E), false); // 7 h restantes = 1,25 × 4 h + 2 h
+  assert.equal(quotaTooLow(null, E), false); // réserve inconnue : pas d'alerte
+});
+
+// ---------- heures affichées ----------
+
+test('heure de fin : « prêt vers 17 h 40 » dans le fuseau du téléphone, arrondie aux 5 minutes suivantes', () => {
+  const now = at('2026-12-06T13:00:00Z'); // 14 h à Paris
+  assert.equal(hourFr(new Date(at('2026-12-06T08:05:00Z'))), '9 h 05');
+  assert.equal(hourFr(new Date(at('2026-12-06T16:00:00Z'))), '17 h');
+  assert.equal(readyFr(at('2026-12-06T16:37:10Z'), now), 'prêt vers 17 h 40');
+  assert.equal(readyFr(at('2026-12-06T16:40:00Z'), now), 'prêt vers 17 h 40'); // pile : pas arrondie plus loin
+  assert.equal(readyFr(at('2026-12-06T16:40:01Z'), now), 'prêt vers 17 h 45');
+  assert.equal(readyFr(at('2026-12-07T00:17:00Z'), now), 'prêt demain vers 1 h 20');
+  assert.equal(readyFr(at('2026-12-06T22:58:00Z'), now), 'prêt demain vers 0 h'); // minuit passé : demain
+  assert.equal(readyFr(now + 4 * 60_000, now), 'presque prêt');
+  assert.equal(readyFr(null, now), '');
+  // Reste du Worker compté depuis la lecture de l'état.
+  const fetchedAt = at('2026-12-06T13:00:00Z');
+  assert.equal(readyAtOf({ remainingSeconds: 9600 }, fetchedAt), at('2026-12-06T15:40:00Z'));
+  assert.equal(readyAtOf({ remainingSeconds: null }, fetchedAt), null);
+  assert.equal(readyAtOf(undefined, fetchedAt), null);
+  assert.equal(cap(readyFr(at('2026-12-06T16:37:10Z'), now)), 'Prêt vers 17 h 40');
+});
+
+test('départ différé : « samedi vers 1 h » (samedi 00:00 UTC), selon le fuseau et l’heure d’été', () => {
+  const thursday = at('2026-12-10T13:00:00Z');
+  const reset = at('2026-12-12T00:00:00Z');
+  assert.equal(startsFr(reset, thursday), 'samedi vers 1 h');
+  assert.equal(startsFr(reset, at('2026-12-11T15:00:00Z')), 'demain vers 1 h');
+  assert.equal(startsFr(reset, at('2026-12-11T23:30:00Z')), 'aujourd\'hui vers 1 h'); // 0 h 30 samedi à Paris : c'est aujourd'hui
+  assert.equal(startsFr(at('2026-07-04T00:00:00Z'), at('2026-07-01T10:00:00Z')), 'samedi vers 2 h'); // heure d'été
+  assert.equal(startsFr(reset, reset), ''); // déjà passée : « va bientôt partir »
+  assert.equal(startsFr(reset - 1000, reset), '');
+  assert.equal(startsFr(null, thursday), '');
+  assert.equal(whenFr(at('2027-01-01T08:00:00Z'), thursday), 'le 1er janvier vers 9 h');
+  assert.equal(whenFr(at('2026-12-21T08:00:00Z'), thursday), 'le 21 décembre vers 9 h');
+  // Téléphone réglé sur Jérusalem : même instant, autre heure.
+  process.env.TZ = 'Asia/Jerusalem';
+  try {
+    assert.equal(startsFr(reset, thursday), 'samedi vers 2 h');
+  } finally {
+    process.env.TZ = 'Europe/Paris';
+  }
+  assert.equal(startsFr(reset, thursday), 'samedi vers 1 h');
+});
+
+// ---------- étapes ----------
+
+const running = (progress, extra = {}) => ({ status: 'running', machine: 'running', phase: progress ? progress.phase : null, progress, ...extra });
+
+test('étapes d’un clip : « Plan 12 sur 31 », « Image 4 sur 31 », phrases sans jargon', () => {
+  const anim = clipStage(running({ phase: 2, step: 'animation', done: 11, total: 31 }), {});
+  assert.deepEqual([anim.stage, anim.text, anim.count], [1, 'Plan 12 sur 31', { n: 12, of: 31 }]);
+  assert.equal(anim.fill, 0.35);
+  assert.equal(clipStage(running({ phase: 2, step: 'animation', done: 31, total: 31 })).text, 'Plan 31 sur 31');
+  const img = clipStage(running({ phase: 1, step: 'images', done: 3, total: 31 }));
+  assert.deepEqual([img.stage, img.text], [0, 'Image 4 sur 31']);
+  assert.equal(clipStage(running({ phase: 1, step: 'analyse', done: 0, total: 31 })).text, 'Vocalia écoute ta chanson');
+  assert.equal(clipStage(running({ phase: 1, step: 'analyse', done: 0, total: 31 })).count, null); // pas de compte hors images/plans
+  assert.equal(clipStage(running({ phase: 1, step: 'storyboard' })).text, 'Vocalia imagine les scènes');
+  assert.deepEqual([clipStage(running({ phase: 2, step: 'montage' })).stage, clipStage(running({ phase: 2, step: 'montage' })).text], [2, 'Vocalia assemble ton clip']);
+  assert.equal(clipStage(running({ phase: 2, step: 'controles' })).text, 'Dernières vérifications');
+  assert.equal(clipStage(running({ phase: 2, step: 'demarrage' })).text, 'La machine se prépare');
+  assert.equal(clipStage(running({ phase: 2, step: 'demarrage' })).stage, 1); // démarrage de la phase 2 : l'animation
+  assert.equal(clipStage(running(null, { machine: 'waiting', phase: 1 })).text, 'La machine se prépare');
+  // Avancement reçu avant que le Worker voie la session « RUNNING » : c'est l'avancement qui compte.
+  assert.equal(clipStage(running({ phase: 2, step: 'animation', done: 0, total: 12 }, { machine: 'waiting' })).text, 'Plan 1 sur 12');
+  // Sans avancement (ancien notebook) : étape déduite de la phase, ou des images déjà faites (notebook unique).
+  assert.deepEqual([clipStage(running(null, { phase: 2 })).stage, clipStage(running(null, { phase: 2 })).text], [1, 'Vocalia anime les images']);
+  assert.equal(clipStage(running(null), { images: { count: 12 } }).stage, 1);
+  assert.equal(clipStage(running(null), {}).stage, 0);
+  // Avancement incohérent : pas de « Plan NaN sur 0 ».
+  assert.equal(clipStage(running({ phase: 2, step: 'animation', done: null, total: 0 })).text, 'Vocalia anime les images');
+  // En file : pas de phrase d'étape.
+  assert.equal(clipStage({ status: 'pending', progress: null }).text, '');
+  assert.equal(clipStage(undefined).text, '');
+  for (const step of ['demarrage', 'analyse', 'storyboard', 'images', 'animation', 'montage', 'controles', 'inconnue']) {
+    assert.ok(!JARGON.test(clipStage(running({ phase: 1, step, done: 2, total: 9 })).text), step);
+  }
+});
+
+test('barres des étapes : terminées, en cours (aria-current), à venir', () => {
+  const st = clipStage(running({ phase: 2, step: 'animation', done: 15, total: 30 }));
+  assert.deepEqual(stageBars(st), [['done', 100], ['now', 50], ['', 0]]);
+  assert.deepEqual(stageBars(st, false), [['', 0], ['', 0], ['', 0]]); // en file : rien n'a commencé
+  assert.deepEqual(stageBars(clipStage(running({ phase: 1, step: 'analyse' })))[0], ['now', 10]);
+  const html = stagesHtml(st);
+  assert.equal((html.match(/aria-current="step"/g) || []).length, 1);
+  assert.match(html, /<li class="done">.*Les images<span class="sr-only"> : terminé<\/span>/);
+  assert.match(html, /<li class="now" aria-current="step">.*L&#39;animation<span class="sr-only"> : en cours<\/span>/);
+  assert.ok(!JARGON.test(html.replace(/<[^>]+>/g, '')));
+});
+
+// ---------- images clés ----------
+
+test('images clés : 6 d’abord (chargement paresseux, texte alternatif), les autres sur demande', () => {
+  const keys = Array.from({ length: 12 }, (_, i) => `https://api.test/api/media/abc123/key?exp=1&sig=x&i=${i}`);
+  const c = { request: { format: '16:9' }, media: { keys } };
+  const html = keysGridHtml(c);
+  assert.equal((html.match(/<img /g) || []).length, KEYS_FIRST);
+  assert.equal((html.match(/loading="lazy"/g) || []).length, KEYS_FIRST);
+  assert.match(html, /alt="Image 1 sur 12 de ton clip"/);
+  assert.match(html, /src="https:\/\/api\.test\/api\/media\/abc123\/key\?exp=1&amp;sig=x&amp;i=0"/); // échappé
+  assert.match(html, /width="1248" height="720"/);
+  assert.match(html, /data-act="more-keys">Voir les 6 autres images</);
+  const all = keysGridHtml(c, { all: true });
+  assert.equal((all.match(/<img /g) || []).length, 12);
+  assert.ok(!all.includes('more-keys'));
+  const tall = keysGridHtml({ request: { format: '9:16' }, media: { keys: keys.slice(0, 7) } });
+  assert.match(tall, /class="key-grid tall"/);
+  assert.match(tall, /width="720" height="1248"/);
+  assert.match(tall, />Voir la dernière image</);
+  assert.equal(keysGridHtml({ request: {}, media: {} }), '');
+  assert.equal(keysGridHtml({ request: {}, media: { keys: [] } }), '');
+});
+
+// ---------- karaoké ----------
+
+test('karaoké : deux téléchargements s’il est incrusté, message doux s’il n’a pas pu être placé', () => {
+  const clip = (karaoke, plain = true) => ({ video: { karaoke }, media: plain ? { plainDownload: 'x' } : {} });
+  assert.equal(karaokeOf(clip({ enabled: true, reason: '' })), 'both');
+  assert.equal(karaokeOf(clip({ enabled: true, reason: '' }, false)), ''); // pas de version sans paroles : un seul bouton
+  for (const reason of ['couverture_faible', 'boucle_whisper', 'glyphes_manquants', 'libass_absent', 'accord_ace_whisper', 'ecart_vers_worker', 'autre']) {
+    assert.equal(karaokeOf(clip({ enabled: false, reason }, false)), 'missed', reason);
+  }
+  // Pas de paroles connues (import sans paroles, karaoké désactivé) : aucun message.
+  for (const reason of ['desactive', 'import_sans_paroles', 'pas_de_paroles']) assert.equal(karaokeOf(clip({ enabled: false, reason })), '', reason);
+  assert.equal(karaokeOf(clip(null)), '');
+  assert.equal(karaokeOf({ video: null }), '');
+  assert.equal(karaokeOf(undefined), '');
+});
+
+// ---------- import : paroles ----------
+
+test('import : paroles courtes dans l’en-tête x-lyrics, longues envoyées juste après', () => {
+  assert.deepEqual(lyricsHeader('  '), { header: '', later: '' });
+  assert.deepEqual(lyricsHeader(null), { header: '', later: '' });
+  const fr = lyricsHeader('  Sous le ciel de Paris\nS\'envole une chanson\n');
+  assert.equal(decodeURIComponent(fr.header), 'Sous le ciel de Paris\nS\'envole une chanson');
+  assert.equal(fr.later, '');
+  assert.match(fr.header, /^[\x21-\x7e]+$/); // en-tête en ASCII seulement
+  const he = 'היום יום הולדת, השמש זורחת\n'.repeat(150).slice(0, 4000);
+  const long = lyricsHeader(he);
+  assert.equal(long.header, '');
+  assert.equal(long.later, he.trim());
+  const edge = 'a'.repeat(LYRICS_HEADER_MAX);
+  assert.equal(lyricsHeader(edge).header, edge);
+  assert.equal(lyricsHeader(`${edge}a`).later, `${edge}a`);
+});
+
+// ---------- service worker ----------
+
+test('service worker : chaque script du site est gardé pour le hors-ligne', () => {
+  const sw = readFileSync(new URL('../../site/sw.js', import.meta.url), 'utf8');
+  for (const f of readdirSync(new URL('../../site/js/', import.meta.url)).filter((x) => x.endsWith('.js'))) {
+    assert.ok(sw.includes(`'js/${f}'`), `js/${f} absent de SHELL dans sw.js`);
+  }
+  assert.match(sw, /const VERSION = 'vocalia-v\d+';/);
+});
+
+test('import : la langue choisie n’est envoyée qu’avec des paroles ; page d’import sans choix de langue sans paroles', () => {
+  assert.equal(importLanguage('', 'he'), '');
+  assert.equal(importLanguage('   \n ', 'he'), '');
+  assert.equal(importLanguage('שיר לאמא', 'he'), 'he');
+  assert.equal(importLanguage('La la', ''), '');
+  assert.equal(importLanguage('La la', undefined), '');
+  const app = readFileSync(new URL('../../site/js/app.js', import.meta.url), 'utf8');
+  assert.match(app, /<div id="imp-lang" hidden>/, 'choix de la langue caché tant qu’il n’y a pas de paroles');
+  assert.match(app, /'x-language': importLanguage\(lyricsArea\.value, impLang\)/);
+});
+
+test('activité du site : le job d’une création supprimée qui s’arrête ne compte pas', () => {
+  const q = [{ target: 'a', stopping: true, status: 'running' }, { target: 'b', status: 'pending' }, null];
+  assert.deepEqual(activeQueue(q).map((x) => x.target), ['b']);
+  assert.deepEqual(activeQueue([{ target: 'a', stopping: true }]), []);
+  assert.deepEqual(activeQueue(undefined), []);
+});
+
+test('Aide : aucune promesse de départ de clip tant que les clips sont fermés', () => {
+  const app = readFileSync(new URL('../../site/js/app.js', import.meta.url), 'utf8');
+  const help = app.slice(app.indexOf('function viewHelp('), app.indexOf('const drawn = render(', app.indexOf('function viewHelp(')));
+  assert.ok(help.length > 200, 'viewHelp trouvée');
+  const closed = help.indexOf('state.clipsReady === false');
+  assert.ok(closed > 0, 'cas « clips fermés » traité');
+  const branch = help.slice(closed + 'state.clipsReady === false'.length, help.indexOf(': clips', closed));
+  assert.doesNotMatch(branch, /clip/i, 'le texte des clips fermés ne parle pas de clip');
+});

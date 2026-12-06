@@ -111,7 +111,7 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
 - **Raison** : refuser toute reprise après 2 suites forcerait la mère à tout recommencer (plusieurs heures de quota perdues) pour un clip presque fini, par exemple après des coupures passagères de Kaggle. Le quota reste protégé par le garde-fou, pas par le nombre de suites.
 - **Alternative écartée** : `MAX_SUITES = 2` plus une seule manuelle, comme le plan. Plus simple, mais elle jette du travail déjà payé en quota. À revoir si les mesures montrent des suites en boucle (le compteur `c.suites` et le temps cumulé `c.spentS` sont gardés sur le clip).
 
-## D15. Animation : Wan 2.2 Lightning en Q4_K_M confirmé, pas de modèle de repli (2026-12-06)
+## D16. Animation : Wan 2.2 Lightning en Q4_K_M confirmé, pas de modèle de repli (2026-12-06)
 
 - **Retenu** : Wan 2.2 I2V A14B en GGUF Q4_K_M avec le LoRA lightx2v en 4 étapes, en 832×480 (16:9) et 81 images à 16 i/s, un plan par T4. Les alternatives de la section 5 ne sont pas évaluées pour l'instant.
 - **Raison** (mesuré, docs/RESULTS.md, M3) :
@@ -126,3 +126,20 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
 - **Marge de mémoire** : 14,5 Go de VRAM sur 15 et 26 Go de RAM sur 31 en parallèle.
   - Aucun autre modèle ne tourne pendant les plans : Whisper, RIFE et l'agrandissement passent avant ou après.
   - Le 720p natif n'est pas tenté : il compte 2,25 fois plus de pixels et il ne reste que 0,5 Go de marge (non mesuré). L'agrandissement se fait après coup, s'il tient dans le budget de temps.
+
+## D17. Worker du clip : deux phases, résultats partiels, garde-fou de quota, suivi signé (2026-12-06)
+
+- **Deux notebooks par clip** (`CLIP_PHASES = "2"`) : phase 1 « images » (`vocalia-v-<id>` : analyse, storyboard, images clés), puis phase 2 « animation » (`-a`, qui monte la sortie de la phase 1), lancée seule par le Worker dès la fin réussie de la phase 1. Entre les deux, le site montre les images clés par un lien signé (`/api/media/<id>/key`). `CLIP_PHASES = "1"` : un seul notebook (repli). Les demandes restent en file tant que `CLIPS_READY` vaut `0`.
+- **Résultats partiels et suite** : le Worker teste `partial` avant `ok` (un `ok: true, partial: true` n'est jamais un clip prêt). Une sortie partielle avec des plans faits lance un notebook de suite (`-r1`, `-r2`, limites en D15 « Suites d'un clip ») qui monte la session précédente si elle a fini normalement, sinon lit ses fichiers par un lien signé (`/api/media/<id>/part`). La vidéo est relayée depuis le notebook qui l'a produite. Le délai est compté depuis le premier statut « RUNNING », et l'échéance `deadline_s` est transmise au notebook.
+- **Garde-fou de quota** : un nouveau clip (ou « Réessayer ») ne part que si quota restant − 1,25 × durée prévue ≥ 2 h, quota relu juste avant le lancement. Sinon il attend la remise à zéro (samedi 00:00 UTC) et le site affiche « Ton clip partira samedi vers 1 h ». Cette attente est posée dès la demande d'après le dernier quota lu (aucun appel à Kaggle), pour que la page n'affiche pas une heure de fin fausse avant le passage suivant.
+- **Suivi signé** : le notebook envoie `{phase, step, done, total, rate_s, eta_s}` (aucun contenu) à `progress_url`, un lien HMAC sans jeton de session, corps limité à 4 Ko. La réponse `{stop: true}` arrête proprement un clip supprimé. Le site affiche « Plan 12 sur 31 · prêt vers 17 h 40 » à l'heure du téléphone.
+- **Alternatives écartées** :
+  - un seul notebook : la mère attendrait environ 3 h sans rien voir, et un storyboard raté coûterait tout le quota du clip ;
+  - suivi dans Workers KV : 1 000 écritures par jour (voir D7) ;
+  - lire l'avancement chez Kaggle : aucune API ne le donne ;
+  - arrêter un clip supprimé par `CancelKernelSession` seul : aucune réponse connue de l'API ne donne l'identifiant de session, il n'est utilisé que si le notebook le transmet ;
+  - tout relancer à zéro après une coupure : des heures de quota perdues.
+- **File d'attente de Kaggle (ajout du 2026-12-06)** : une demande lancée mais jamais vue « RUNNING » n'est mise en échec qu'au bout de 12 h, pour les paroles et les chansons comme pour les clips. Avant : 1 h environ pour une chanson.
+  - Raison : on a mesuré jusqu'à 4 h d'attente d'une T4 x2.
+  - Une session encore en file ne peut pas être annulée par l'API. Elle compte dans les 2 places de Kaggle et partirait quand même après un échec annoncé.
+  - La durée apprise et le temps restant affiché partent du vrai démarrage de la machine (`runningAt`), pas du lancement : l'attente dans la file n'est pas du calcul.

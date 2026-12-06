@@ -53,6 +53,19 @@ export async function signMedia(env, path, ttlSeconds = 12 * 3600, now = Date.no
 }
 
 export async function checkMedia(env, path, exp, sig, now = Date.now()) {
-  if (!exp || !sig || parseInt(exp, 10) < Math.floor(now / 1000)) return false;
+  if (!exp || !sig || !/^\d{1,12}$/.test(String(exp)) || parseInt(exp, 10) < Math.floor(now / 1000)) return false;
   return safeEqual(sig, await hmac(env.SESSION_SECRET, `${path}|${exp}`));
+}
+
+// Relais des fichiers d'une session précédente d'un clip (notebook de suite, phase 2) : la signature couvre le
+// clip, le notebook et la version ; le notebook ajoute seulement &f=<fichier> (CLIP_PIPELINE 4.7, point 6).
+export async function signPart(env, id, kernel, version, ttlSeconds = 72 * 3600, now = Date.now()) {
+  const exp = Math.floor(now / 1000) + ttlSeconds;
+  const sig = await hmac(env.SESSION_SECRET, `/api/media/${id}/part|${kernel}|${version}|${exp}`);
+  return `/api/media/${id}/part?k=${encodeURIComponent(kernel)}&v=${encodeURIComponent(version)}&exp=${exp}&sig=${sig}`;
+}
+
+export async function checkPart(env, id, kernel, version, exp, sig, now = Date.now()) {
+  if (!exp || !sig || !/^\d{1,12}$/.test(String(exp)) || parseInt(exp, 10) < Math.floor(now / 1000)) return false;
+  return safeEqual(sig, await hmac(env.SESSION_SECRET, `/api/media/${id}/part|${kernel}|${version}|${exp}`));
 }

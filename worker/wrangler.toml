@@ -36,10 +36,19 @@ ALLOWED_ORIGINS = "https://jonathan8520.github.io,http://localhost:8080"
 PIPELINE_REPO = "Jonathan8520/vocalia"
 WEIGHTS_SONG = "vocalia-poids-chanson"
 WEIGHTS_LYRICS = "vocalia-poids-paroles"
-WEIGHTS_CLIP = ""
+# Clip en deux notebooks (CLIP_PHASES = "2") : phase 1 « images » (WEIGHTS_CLIP1), puis phase 2 « animation »
+# (WEIGHTS_CLIP2 + sortie de la phase 1). CLIP_PHASES = "1" : un seul notebook qui enchaîne tout (WEIGHTS_CLIP).
+# Une liste de phase vide retombe sur WEIGHTS_CLIP. vocalia-poids-clip-outils (Whisper, beat_this, RIFE) reste à créer.
+CLIP_PHASES = "2"
+WEIGHTS_CLIP1 = "vocalia-poids-paroles,vocalia-poids-images,vocalia-poids-clip-outils"
+WEIGHTS_CLIP2 = "vocalia-poids-video-haut,vocalia-poids-video-bas,vocalia-poids-clip-outils"
+WEIGHTS_CLIP = "vocalia-poids-paroles,vocalia-poids-images,vocalia-poids-video-haut,vocalia-poids-video-bas,vocalia-poids-clip-outils"
 MAX_RUNNING = "2"
 # Les demandes de clip restent en file (sans session GPU) tant que le pipeline vidéo n'est pas validé (M3 à M5).
 CLIPS_READY = "0"
+# CLIP_SCHEDULE (facultatif) : ordonnancement de l'animation transmis au notebook (params.schedule),
+# « independent » (deux serveurs indépendants) ou « experts » (un expert Wan par GPU), une fois le banc M3 fait.
+# Absente : défaut du notebook (« independent »).
 SESSION_VERSION = "1"
 # Adresse publique de l'API (proxy Pages) : sert aux liens signés que les notebooks Kaggle téléchargent.
 PUBLIC_API_BASE = "https://vocalia-api.pages.dev"
