@@ -177,6 +177,7 @@ Chaque cache est la sortie d'un notebook sans GPU, montée ensuite en entrée (`
 | 2026-12-05 | vocalia-poids-images | FLUX.2 [klein] 4B + Qwen3-4B + VAE FLUX.2 (format ComfyUI) | 16,1 Go | 44 s | ~12 min |
 | 2026-12-05 | vocalia-poids-qwen3 | Qwen3-8B (bf16, candidat pour les chansons entièrement en hébreu) | 16,4 Go | 42 s | ~12 min (22:23 → 22:35 UTC) |
 | 2026-12-06 | vocalia-poids-clip-outils | Whisper large-v3-turbo, RIFE 4.25 et 4.26, FILM (fp16), beat_this final0, realesr-animevideov3 ; 5 empreintes SHA-256 vérifiées au téléchargement | ~1,8 Go (estimé) | 10 s | ~4 min (04:51 → 04:54 UTC, démarrage immédiat) |
+| 2026-12-06 | vocalia-poids-paroles-gguf | Ministral 3 8B Instruct GGUF Q4_K_M officiel (révision `0102285`, empreinte SHA-256 vérifiée) pour les paroles sur CPU (D20) | 5,2 Go | 14 s | ~12 min (08:56 → 09:08 UTC, démarrage immédiat) |
 
 ## Environnement Kaggle mesuré (2026-12-05, sonde v1)
 
