@@ -184,6 +184,17 @@ class Hebrew(unittest.TestCase):
         self.assertEqual(lm._words("גַּם זוּ לְטוֹבָה"), ["גם", "זו", "לטובה"])
         self.assertEqual(lm.line_syllables("גם זו לטובה"), lm.line_syllables("גַּם זוּ לְטוֹבָה"))
 
+    def test_vers_longs_en_hebreu(self):
+        # L'estimation compte ~1,7 syllabe de trop par vers hébreu : seuil 14 sur l'estimation (≈ 12 réelles).
+        ok = "כל שנה מחדש את החיים רוקדת"      # 11 syllabes réelles, 13 estimées
+        long_ = "אני אוהבת אותך אליוט כמו דינוזאור"  # 13 réelles, 15 estimées
+        self.assertEqual((lm.line_syllables(ok, "he"), lm.line_syllables(long_, "he")), (13, 15))
+        lyr = "[Verse]\n" + "\n".join([ok] * 8) + "\n[Chorus]\n" + "\n".join([ok] * 4)
+        self.assertEqual(lm.analyze(lyr, "he")["lines_over_12"], 0)
+        self.assertEqual(lm.analyze(lyr.replace(ok, long_), "he")["lines_over_12"], 12)
+        self.assertEqual(lm.analyze("[Verse]\n" + "un deux trois quatre cinq six sept huit neuf dix onze douze treize", "fr")
+                         ["lines_over_12"], 1)  # français : seuil inchangé
+
     def test_hebrew_syllables(self):
         for word, n in (("שלום", 2), ("אמא", 2), ("לטובה", 3), ("גם", 1), ("אהבה", 3), ("ירושלים", 4)):
             self.assertEqual(lm.he_syllables(word), n, word)

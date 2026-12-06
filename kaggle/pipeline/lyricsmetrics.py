@@ -22,6 +22,10 @@ VOWELS = "aeiouyàâäéèêëîïôöùûüœæáíóúãõòì"
 STOP_FR = set("le la les un une des de du et à au aux en dans pour sur avec que qui ne pas plus tout tous toi moi"
               " je tu il elle nous vous ils elles mon ma mes ton ta tes son sa ses notre nos votre vos est sont ce"
               " cette ces on y se te me lui leur comme mais ou où quand si".split())
+# Vers « longs » : plus de 12 syllabes chantées. En hébreu (sans voyelles écrites), he_syllables compte en moyenne
+# 1,7 syllabe de trop par vers (9 vers comptés à la main, banc vocalia-dev-paroles-he-cpu du 2026-12-06) : le seuil
+# sur l'estimation est donc 14.
+LONG_LINE = {"he": 14}
 # Mots outils propres à l'anglais (aucun n'est un mot français courant : ni « a », « on », « me », « as », « do ») : un
 # vers qui en a au moins deux, et plus que de mots outils français, est compté comme écrit en anglais (vu le 2026-12-06 :
 # couplets entiers en anglais dans une chanson française « avec quelques mots d'hébreu », contrôles passés).
@@ -217,7 +221,7 @@ def analyze(lyrics, language="fr", phrases=None, mix="", declared=()):
         "words": len(words),
         "syllables_mean": round(statistics.mean(syl), 1) if syl else 0,
         "syllables_sd": round(statistics.pstdev(syl), 1) if syl else 0,
-        "lines_over_12": sum(s > 12 for s in syl),
+        "lines_over_12": sum(s > LONG_LINE.get(language, 12) for s in syl),
         "rhyme_rate": round(rhymed / total, 2) if total else 0,
         "has_chorus": bool(choruses),
         "chorus_consistent": len(set(choruses)) <= 1 if choruses else False,
