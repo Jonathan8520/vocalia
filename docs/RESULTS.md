@@ -249,6 +249,11 @@ Même moteur que ci-dessus (Ministral 3 8B GGUF Q4_K_M, 4 fils), descriptions de
   - Garde d'écriture : masques en 3,9 s, aucun mot dans une autre écriture. Contrôles réussis (16 vers, 10,1 syllabes en moyenne, refrain régulier, 100 % d'hébreu).
   - Hébreu correct dans l'ensemble, avec une faute d'accord (« חתול … תשכב » : le chat, masculin, avec un verbe au féminin) : **la traduction littérale marque justement ce vers « (?) »**. Elle traduit « נועה שלנו » par « Noa notre » (maladroit, mais fidèle). Prénom bien transcrit (Noa).
   - Estimation du site : 690 s (11 min 30) ; mesuré 12 min.
+- **Musique de cette chanson en hébreu, sur CPU** (13:23 → 14:03 UTC, **39 min du clic à « prête »**) : session 2 202 s, une seule candidate. Musique 1 020 s, puis contrôles **604 s** (au lieu de ~180) et paroles synchronisées 319 s.
+  - **Whisper pris dans une boucle** : sa transcription commence par « א » suivi de ~600 « ה », puis retrouve correctement le second couplet. Rappel 0,12, simple avertissement (le seuil de l'hébreu n'est pas calibré, `audio_qa.NON_BLOCKING_LANGS`). La boucle explique aussi la lenteur : Whisper génère jusqu'à sa limite de jetons.
+  - La passe des mots horodatés (fenêtres de 30 s, sans `chunk_length_s`) entend 36 mots sur 73 (49 %) : le chant est en partie intelligible, et le rappel de 0,12 vient surtout de la boucle. Paroles synchronisées désactivées : seulement 8 mots datés.
+  - Le site a annoncé une seconde musique à tort (session plus longue que 1,15 fois l'estimation, à cause des contrôles), alors qu'il n'y en avait qu'une.
+  - **En cours** : correctif de la boucle de Whisper, mesuré sur cet enregistrement et sur trois chansons françaises.
 
 ## Chanson sur CPU : ACE-Step en float32 (2026-12-06, D21)
 
