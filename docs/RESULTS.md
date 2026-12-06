@@ -15,6 +15,8 @@ Toutes les exécutions sont en mode batch (nouvelle version qui s'arrête à la 
 | 2026-12-06 | vocalia-c-… (paroles, lancé par le Worker déployé) | T4 x2 | ~5 min de la demande aux paroles prêtes (01:34 → 01:39 UTC, démarrage compris) | ~0,07 h | M6 : paroles par Ministral, chanson courte avec quelques mots d'hébreu | OK ; en-tête en markdown resté dans les paroles, corrigé (voir ci-dessous) |
 | 2026-12-06 | vocalia-c-… (musique, même notebook, version 2) | T4 x2 | 365 s de session ; ~8 min du clic « Créer la musique » à « prête » sur le site | ~0,1 h | M1 + M6 : chanson de 60 s de bout en bout depuis le site | **OK** : contrôles réussis, rappel Whisper 0,93, paroles synchronisées (confiance 0,83) |
 | 2026-12-06 | vocalia-dev-pron (v1) | T4 x2 | 969 s (file d'attente : 3 h 05, de 02:43 à 05:48 UTC) | ~0,27 h | Banc `pron_bench` : graphie chantée du ח, 9 chansons de 48 s | **OK** : « kh » retenu (D18), voir « Prononciation du ח » ci-dessous |
+| 2026-12-06 | vocalia-c-… (paroles de la chanson test de 3 min, lancé par le Worker) | T4 x2 | ~7 min de session (file d'attente : **4 h 55**, de 03:23 à ~08:18 UTC) | ~0,12 h | Chanson standard de bout en bout depuis le site | **OK** : paroles prêtes à ~08:25 UTC |
+| 2026-12-06 | vocalia-dev-paroles-acestep (v1) | T4 x2 | 403 s (file d'attente : ~4 min, de 08:25 à 08:29 UTC) | ~0,11 h | M2 : LM d'ACE-Step (1.7B, mode description) sur les 3 descriptions du banc Ministral | **Écarté** : 1 essai sur 6 passe (voir « M2 : LM d'ACE-Step » ci-dessous) |
 
 ## M1 : premier essai de chanson sur T4 (2026-12-06)
 
@@ -133,6 +135,16 @@ Notebook `vocalia-dev-video` (v3), commit 81d6eb5 plus le correctif `shutil.move
 - **Qualité** (lecture) : français correct et personnalisé (prénoms, jardin, tartes, train, chien), refrain répété à l'identique ; rimes faibles (taux 0,17 à 0,58), quelques maladresses (« Dance » en anglais, images incohérentes), un `---` parasite avant la première section.
 - **À corriger** : transformers signale une expression régulière incorrecte dans le tokenizer de Ministral (« set `fix_mistral_regex=True` ») : à passer au chargement (`lyrics.py`), puis comparer.
 - Comparaison avec le LM d'ACE-Step et avec Qwen3-8B (hébreu) : bancs suivants, dès qu'une T4 se libère.
+
+## M2 : LM d'ACE-Step comparé à Ministral (2026-12-06)
+
+Notebook `vocalia-dev-paroles-acestep` (v1), T4 x2, même banc que Ministral : 3 descriptions (anniversaire de Monique, mariage de Camille et Thomas, chanson pour Léo), 2 essais chacune, un seul essai par proposition (pas de réécriture).
+
+- **Vitesse** : chargement 145 s ; 10 à 33 s par proposition, sauf une de 165 s (230 vers). 8,3 Go de pic sur une T4.
+- **Contrôles automatiques** : **1 sur 6 passe** (Ministral : 4 sur 6). Échecs : pas de refrain (3), longueur hors limites (5 et 7 vers pour une chanson de 3 min, 230 vers, 36 vers pour une chanson courte).
+- **Personnalisation** : les prénoms et les détails donnés sont presque toujours ignorés : « Monique » devient « Marianne et Gérard », Camille et Thomas deviennent « Claudia », « Titi » et « Pénus », Léo et ses dinosaures deviennent « Je suis l'Allemagne » ou « Haïti est un petit village » répété quatre fois.
+- **Langue** : fautes (« travaille », « résigé ») et vers sans sens. Une chanson pour enfant contient un mot grossier (« On se couvre de merde… ») : inacceptable.
+- **Décision** : Ministral reste le parolier (D19). Le LM d'ACE-Step garde seulement son rôle dans la génération musicale (codes audio).
 
 ## Caches de poids (sessions sans GPU, hors quota GPU)
 

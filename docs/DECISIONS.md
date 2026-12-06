@@ -165,3 +165,10 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
   - **Jonathan peut écouter** et revenir sur ce choix sans redéployer de code : `PRON_HET = "r"` (ou une autre graphie) dans `worker/wrangler.toml`, puis `bash scripts/deploy.sh worker`.
 - **Fins de mots** : on garde `standard`. Le bras « fins » du banc n'a pas de mesure appariée. Le rappel Whisper d'une seule graine (0,58 « aucune », 0,49 « toutes », 0,48 « standard ») ne départage pas : entre deux graines, le témoin varie déjà de 0,55 à 0,67.
 - Cette décision remplace la règle de D13 « la valeur ne change qu'après écoute par Jonathan ». La mesure montre que la valeur provisoire « r » était la pire. Garder « r » en attendant une écoute aurait fait chanter un ר à la mère, contre la demande explicite de Jonathan (« pas Anouka, faut le ח »).
+
+## D19. Parolier : Ministral 3 8B, pas le LM d'ACE-Step (2026-12-06, M2)
+
+- **Retenu** : Ministral 3 8B Instruct pour écrire les paroles (déjà en production).
+- **Écarté** : le LM 1.7B d'ACE-Step en mode description. Mesure (RESULTS, « M2 : LM d'ACE-Step ») : 1 proposition sur 6 passe les contrôles automatiques, contre 4 sur 6 pour Ministral ; prénoms et détails ignorés ; un mot grossier dans une chanson pour enfant.
+- **Pourquoi** : la personnalisation (prénoms, souvenirs) est le cœur du site ; un parolier qui les ignore ou qui peut écrire un mot grossier pour un enfant n'est pas utilisable, même plus rapide (10 à 30 s au lieu de 30 à 50 s).
+- **Reste à comparer** : Qwen3-8B contre Ministral pour les chansons entièrement en hébreu (bancs en attente d'une T4), et Ministral sur CPU (llama.cpp, GGUF Q4_K_M) contre Ministral sur GPU, pour éviter la file d'attente des T4 (B5).
