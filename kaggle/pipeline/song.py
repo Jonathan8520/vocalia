@@ -22,6 +22,7 @@ retenue. En cas d'échec, meta.nan_first donne le premier sous-module non fini v
 import gc
 import os
 import shutil
+import sys
 
 from . import acestep_env, lyricsync, styles
 from .audio_qa import Transcriber, encode_mp3, full_report
@@ -290,19 +291,31 @@ def sync_lyrics(tr, path, lyrics, language="fr", sung=None):
 # 1,26 à 1,32 fois (environ un tiers de décodage en moins) ; 1024 ne gagnerait que 0,2 de plus pour deux fois la
 # mémoire de travail, alors que la session CPU (31 Go) est déjà près de sa limite (session tuée le 2026-12-06).
 CPU_VAE_CHUNK = 512
+# Délai d'ACE-Step pour la diffusion (ACESTEP_GENERATION_TIMEOUT, lu à l'import de generate_music_execute ; 600 s par
+# défaut), prévu pour repérer un GPU bloqué. Sur CPU, la diffusion d'une chanson de 3 min le dépasse : banc
+# vocalia-dev-chanson-cpu v3 (2026-12-06), encore en cours après 573 s, puis échec « Music generation timed out ».
+# Sur CPU, le seul garde-fou utile est le délai de la session Kaggle (3 h pour une chanson sur CPU, Worker).
+CPU_GENERATION_TIMEOUT_S = 3 * 3600
 
 
 def cpu_setup(threads=None):
     """Session Kaggle sans GPU : calcul en float32 (le bfloat16 est émulé sur ce CPU, ~400 fois plus lent, mesuré) sur
     tous les processeurs (torch n'en prend par défaut que le nombre de cœurs physiques), fenêtres de décodage VAE plus
-    grandes (CPU_VAE_CHUNK, sauf ACESTEP_VAE_DECODE_CHUNK_SIZE déjà fixé). Renvoie ce qui est utilisé."""
+    grandes (CPU_VAE_CHUNK, sauf ACESTEP_VAE_DECODE_CHUNK_SIZE déjà fixé), délai de diffusion d'ACE-Step relevé
+    (CPU_GENERATION_TIMEOUT_S). Renvoie ce qui est utilisé."""
     import torch
     before = torch.get_num_threads()
     n = int(threads or os.environ.get("VOCALIA_CPU_THREADS") or os.cpu_count() or before)
     torch.set_num_threads(n)
     os.environ.setdefault("ACESTEP_VAE_DECODE_CHUNK_SIZE", str(CPU_VAE_CHUNK))
+    os.environ["ACESTEP_GENERATION_TIMEOUT"] = str(CPU_GENERATION_TIMEOUT_S)
+    # Module déjà importé (lu à l'import) : sa constante est relue à chaque génération, on la remplace aussi.
+    gme = sys.modules.get("acestep.core.generation.handler.generate_music_execute")
+    if gme is not None:
+        gme._DEFAULT_GENERATION_TIMEOUT = CPU_GENERATION_TIMEOUT_S
     return {"threads": torch.get_num_threads(), "threads_default": before, "nproc": os.cpu_count(),
-            "vae_chunk": int(os.environ["ACESTEP_VAE_DECODE_CHUNK_SIZE"])}
+            "vae_chunk": int(os.environ["ACESTEP_VAE_DECODE_CHUNK_SIZE"]),
+            "generation_timeout_s": CPU_GENERATION_TIMEOUT_S}
 
 
 def ram_peak_gib():

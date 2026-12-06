@@ -268,7 +268,15 @@ Notebook `vocalia-dev-chanson-cpu` (v1), **sans GPU**, chanson courte (60 s), pa
     - **Pic de mémoire vive : 25,3 Gio**, atteint pendant la musique et les contrôles, sur environ 29 Gio disponibles. Après libération d'ACE-Step, les paroles synchronisées restent en dessous.
     - **Qualité** : rappel Whisper 0,94 (WER 0,17), silence 4,7 %, crête −1,3 dBFS ; paroles synchronisées 8 vers sur 8, confiance 0,93.
     - Estimation apprise par le Worker pour `song:courte:cpu` : 1 770 s. La création de test a été supprimée ensuite.
-- **Chanson standard (3 min) sur CPU** : banc `vocalia-dev-chanson-cpu` (v2) lancé à 10:19 UTC avec une candidate à la fois. Résultat ci-dessous dès qu'il est connu.
+- **Chanson standard (3 min) sur CPU** : banc `vocalia-dev-chanson-cpu` (v3, 11:28 UTC, une candidate à la fois) : **échec au bout de 43 min**, non pas faute de calcul mais à cause d'un délai d'ACE-Step.
+  - Installation 32 s, poids 42 s, chargement 148 s.
+  - LM, phase 1 : 89 s. LM, phase 2 : **1 694 s pour 900 codes** (1,88 s par code, comme pour 1 min : la phase 2 est proportionnelle à la durée).
+  - Diffusion : encore en cours après 573 s quand ACE-Step l'a arrêtée (« Music generation timed out after 600 seconds »). Ce délai (`ACESTEP_GENERATION_TIMEOUT`, 600 s par défaut) est prévu pour repérer un GPU bloqué. Pour une chanson courte, la diffusion prend 184 à 215 s.
+  - **Correctif** : délai porté à 3 h sur CPU (`song.cpu_setup`, `CPU_GENERATION_TIMEOUT_S`). Sur CPU, le délai de la session Kaggle sert de garde-fou. Banc relancé (v4, 12:17 UTC).
+  - **Attendu** : ~60 min pour une candidate (LM ~30 min, diffusion ~10 min, VAE ~8 min, contrôles ~5 min, fixes ~5 min), ~1 h 50 avec une seconde candidate. Sur T4 : ~14 min, plus 0 à 5 h d'attente de machine (B5).
+- **Chanson courte sans la phase 2 du LM** (banc `vocalia-dev-chanson-cpu-nolm`, `thinking=False`, 2 candidates gardées pour comparer) : 475 à 498 s par candidate au lieu de ~1 000. ACE-Step garde la phase 1 (métadonnées, 65 à 74 s) mais pas les codes audio ; diffusion 203 à 215 s, VAE 178 à 180 s.
+  - **Qualité moindre** : rappel Whisper 0,37 (réussie de justesse, seuil 0,35) et 0,29 (refusée), contre 0,42 à 0,94 avec la phase 2. Paroles synchronisées : confiance 0,82 contre 0,93 à 0,97.
+  - **Non retenu** : le temps gagné serait perdu en secondes candidates, et le chant est moins intelligible. Pic de mémoire vive : 25,5 Gio.
 
 ## Caches de poids (sessions sans GPU, hors quota GPU)
 

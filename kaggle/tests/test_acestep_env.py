@@ -853,12 +853,27 @@ class SongRunTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"VOCALIA_CPU_THREADS": "3"}):
             os.environ.pop("ACESTEP_VAE_DECODE_CHUNK_SIZE", None)
             self.assertEqual(song.cpu_setup(), {"threads": 3, "threads_default": before, "nproc": os.cpu_count(),
-                                                "vae_chunk": 512})
+                                                "vae_chunk": 512, "generation_timeout_s": 3 * 3600})
             self.assertEqual(os.environ["ACESTEP_VAE_DECODE_CHUNK_SIZE"], "512")  # lu par ACE-Step au décodage
+            self.assertEqual(os.environ["ACESTEP_GENERATION_TIMEOUT"], "10800")  # lu par ACE-Step à l'import
         with mock.patch.dict(os.environ, {"ACESTEP_VAE_DECODE_CHUNK_SIZE": "384"}):
             self.assertEqual(song.cpu_setup(threads=2)["threads"], 2)
             self.assertEqual(song.cpu_setup()["vae_chunk"], 384)  # réglage déjà fixé : gardé
         self.assertNotIn("ACESTEP_VAE_DECODE_CHUNK_SIZE", os.environ)
+        self.assertNotIn("ACESTEP_GENERATION_TIMEOUT", os.environ)
+
+    @unittest.skipIf(torch is None, "torch absent")
+    def test_cpu_setup_delai_de_diffusion_deja_importe(self):
+        # Module d'ACE-Step déjà importé : sa constante (600 s, prévue pour un GPU bloqué) est remplacée aussi. Une
+        # chanson de 3 min sur CPU l'a dépassée (banc du 2026-12-06).
+        before = torch.get_num_threads()
+        self.addCleanup(torch.set_num_threads, before)
+        name = "acestep.core.generation.handler.generate_music_execute"
+        gme = types.ModuleType(name)
+        gme._DEFAULT_GENERATION_TIMEOUT = 600
+        with mock.patch.dict(sys.modules, {name: gme}), mock.patch.dict(os.environ, {}):
+            song.cpu_setup(threads=before)
+        self.assertEqual(gme._DEFAULT_GENERATION_TIMEOUT, 3 * 3600)
 
     def test_pic_de_memoire_vive(self):
         self.assertGreater(song.ram_peak_gib(), 0)
