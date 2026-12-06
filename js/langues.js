@@ -311,7 +311,9 @@ function describes(clause) {
 // Minuscules sans accents ni signes (« Hébreu » -> « hebreu »), apostrophes et tirets typographiques unifiés ;
 // un retour à la ligne compte comme une fin de phrase.
 const foldText = (s) => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-  .replace(/[’‘ʼ`´]/g, "'").replace(/[‐‑–—]/g, '-').replace(/\s*[\r\n]+\s*/g, '. ').replace(/\s+/g, ' ');
+  .replace(/[’‘ʼ`´]/g, "'").replace(/[‐‑–—]/g, '-').replace(/\s*[\r\n]+\s*/g, '. ').replace(/\s+/g, ' ')
+  // apostrophe oubliée au téléphone : « quelques mots d hébreu » se lit « d'hébreu »
+  .replace(/(^|[^a-z])(d|l|j|qu) (?=[aeiouyh])/g, "$1$2'");
 
 // Langue des quelques mots demandés par écrit dans la description ('' si rien de tel), jamais la langue principale.
 export function inferMix(description, language) {
