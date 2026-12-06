@@ -384,7 +384,8 @@ function viewCreate() {
       ${nav()}`;
   } else if (d.step === 2) {
     const voice = (k, label, sub) => `<button class="choice" data-voice="${k}" aria-pressed="${d.voice === k}"><b>${label}</b><small>${sub}</small></button>`;
-    const dur = (k, label, sub) => `<button class="choice" data-duration="${k}" aria-pressed="${d.duration === k}"><b>${label}</b><small>${sub}</small></button>`;
+    // Durée de la musique, et le temps qu'elle met à se créer (estimation du Worker : CPU ou GPU selon SONG_CPU).
+    const dur = (k, label, sub) => `<button class="choice" data-duration="${k}" aria-pressed="${d.duration === k}"><b>${label}</b><small>${sub}</small><small>se crée en ${shortEta(songEstimate(k))}</small></button>`;
     body = `
       <p class="eyebrow">Étape 3 sur 5</p>
       <h2>Qui chante&nbsp;?</h2>
