@@ -362,8 +362,11 @@ class MinistralCpu(Ministral):
         msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         t0 = time.time()
         first, parts, n = None, [], 0
+        # Graine tirée à chaque appel : sans elle, llama-cpp-python part de la même graine dans chaque session (une
+        # demande par session Kaggle), donc deux demandes identiques ou « Réessayer » donneraient les mêmes paroles.
+        seed = int.from_bytes(os.urandom(4), "little")
         for ch in self.llm.create_chat_completion(messages=msgs, temperature=temperature, top_p=0.95,
-                                                   max_tokens=max_new_tokens, stream=True):
+                                                   max_tokens=max_new_tokens, stream=True, seed=seed):
             delta = ch["choices"][0].get("delta", {}).get("content")
             if delta:
                 if first is None:

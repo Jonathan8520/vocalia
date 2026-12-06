@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from pipeline import lyrics  # noqa: E402
 
 LOADS = []
+SEEDS = []
 
 
 class FakeLlama:
@@ -26,8 +27,9 @@ class FakeLlama:
     def tokenize(self, b):
         return b.split()
 
-    def create_chat_completion(self, messages, temperature, top_p, max_tokens, stream):
+    def create_chat_completion(self, messages, temperature, top_p, max_tokens, stream, seed):
         assert stream and messages[0]["role"] == "system" and messages[1]["role"] == "user"
+        SEEDS.append(seed)
         yield {"choices": [{"delta": {"role": "assistant"}}]}
         words = ["TITRE:", " Le", " jardin\n", "PAROLES:\n", "[Verse 1]"][:max_tokens]
         if self.threads == 2:
@@ -59,6 +61,9 @@ class MinistralCpuTest(unittest.TestCase):
         self.assertIn(lyrics.LLAMA_CPP, args)
         self.assertIn(lyrics.LLAMA_CPP_INDEX, args)
         text, st = e.generate("sys", "un deux", 0.8, 900)
+        e.generate("sys", "un deux", 0.8, 900)
+        self.assertEqual(len(set(SEEDS[-2:])), 2)  # graine différente à chaque appel (sinon mêmes paroles)
+        self.assertTrue(all(isinstance(x, int) and 0 <= x < 2 ** 32 for x in SEEDS))
         self.assertEqual(text, "TITRE: Le jardin\nPAROLES:\n[Verse 1]")
         self.assertEqual((st["tokens"], st["threads"], st["prompt_tokens_approx"]), (5, 4, 3))
         self.assertGreaterEqual(st["prompt_s"], 0)

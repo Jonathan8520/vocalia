@@ -785,6 +785,7 @@ test('paroles sur CPU (LYRICS_CPU) : session sans GPU, poids GGUF, file à part,
   assert.equal(q(cpuSong.id).totalSeconds, DEFAULT_ESTIMATES['lyrics:cpu']);
   assert.equal(q(cpuSong.id).remainingSeconds, DEFAULT_ESTIMATES['lyrics:cpu'] + 60); // rien devant dans sa file
   assert.equal(q(onGpuSong.id).totalSeconds, DEFAULT_ESTIMATES.lyrics);
+  assert.equal(state0.lyricsEstimate, DEFAULT_ESTIMATES['lyrics:cpu']); // formulaire : la file que prendront les paroles
 
   // Toutes les sessions GPU prises : la demande GPU attend, la demande CPU part quand même.
   kaggle.pushErrors = [new Error('SaveKernel : Maximum batch GPU session count of 2 reached')];
@@ -824,4 +825,29 @@ test('détection « plus de place » : sessions GPU et CPU', () => {
   assert.ok(isCapacityError(new Error('Maximum batch CPU session count of 5 reached')));
   assert.ok(isCapacityError(new Error('maximum batch session count reached')));
   assert.ok(!isCapacityError(new Error('Notebook not found')));
+});
+
+test('échec de lancement : seule sa file attend le passage suivant', async () => {
+  const { engine, kaggle } = setup({ WEIGHTS_LYRICS_CPU: 'vocalia-poids-paroles-gguf', MAX_RUNNING_CPU: '4' });
+  const gpuSong = await engine.createSong({ description: 'Pour Lucie' });
+  engine.env.LYRICS_CPU = '1';
+  const cpuSong = await engine.createSong({ description: 'Pour Paul' });
+  const cpuSong2 = await engine.createSong({ description: 'Pour Léa' });
+  kaggle.pushErrors = [new KaggleError('SaveKernel 400 Data source not found', 400)]; // paroles GPU refusées
+  await engine.tick();
+  assert.deepEqual(kaggle.pushes.map((p) => p.slug), [cpuSong.kernel, cpuSong2.kernel]); // la file CPU part quand même
+  assert.equal(kaggle.pushAttempts, 3);
+  // Panne côté CPU : un seul essai consommé par passage dans cette file, la file GPU repart.
+  const cpuSong3 = await engine.createSong({ description: 'Pour Max' });
+  const cpuSong4 = await engine.createSong({ description: 'Pour Zoé' });
+  kaggle.pushErrors = [];
+  const push = kaggle.push.bind(kaggle);
+  kaggle.push = async (req) => {
+    if (req.gpu === false) { kaggle.pushAttempts += 1; throw new KaggleError('SaveKernel 500', 500); }
+    return push(req);
+  };
+  await engine.tick();
+  assert.ok(kaggle.pushes.some((p) => p.slug === gpuSong.kernel)); // relancée malgré la panne CPU
+  const tried = await Promise.all([cpuSong3, cpuSong4].map(async (s) => (await engine.store.get(`j:${(await engine.get(s.id)).jobId}`)).attempts));
+  assert.deepEqual(tried, [1, 0]);
 });

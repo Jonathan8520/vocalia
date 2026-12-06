@@ -152,7 +152,7 @@ Notebook `vocalia-dev-paroles-acestep` (v1), T4 x2, même banc que Ministral : 3
 Notebook `vocalia-dev-paroles-cpu` (v1), **sans GPU**, même banc que Ministral sur GPU (3 descriptions, 2 essais chacune). Code au commit `ec86c27`. Modèle : `mistralai/Ministral-3-8B-Instruct-2512-GGUF`, fichier Q4_K_M (5,2 Go), téléchargé depuis Hugging Face (pas encore de cache). Moteur : llama-cpp-python 0.3.38, roue CPU précompilée.
 
 - **Démarrage** : session « running » dès la poussée, alors que les deux places GPU du compte étaient prises.
-- **Chargement** : 80 s, installation de llama.cpp et téléchargement du GGUF compris ; ouverture du modèle 6,7 s.
+- **Chargement** : 80 s, installation de llama.cpp et téléchargement du GGUF compris ; ouverture du modèle 6,7 s à chaud (fichier déjà en mémoire, rechargement du test des fils).
 - **Fils** : 3,30 jetons/s avec 4 fils, 2,47 avec 2. Retenu : 4.
 - **Vitesse** : 3,35 à 3,40 jetons/s en écriture. La lecture des consignes prend 71 s au premier appel (environ 900 jetons avec le modèle de dialogue). Elle tombe à 15 à 17 s quand seule la description change, et à 0,3 s quand la description est la même, grâce au cache de préfixe de llama.cpp.
 - **Durée par proposition** : 124 à 228 s pour une chanson standard (417 à 556 jetons), 66 à 91 s pour une chanson courte.

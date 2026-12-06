@@ -343,6 +343,8 @@ export class Engine {
     }
     return {
       creations, queue, quota: quota || null, quotaResetAt: quotaResetAt(quota, now), estimates: est, clipsReady,
+      // Durée prévue d'une demande de paroles dans la file qu'elle prendra (CPU ou GPU, LYRICS_CPU), pour le formulaire.
+      lyricsEstimate: est[this.lyricsOnCpu() ? 'lyrics:cpu' : 'lyrics'] || DEFAULT_ESTIMATES.lyrics,
       clipPhases: this.clipPhases(), serverTime: now,
     };
   }
@@ -919,7 +921,10 @@ export class Engine {
         if (cur.attempts >= 4) await this.fail(cur, 'Le service de calcul a refusé la demande.', message);
         else await this.store.put(`j:${cur.id}`, cur);
         log.push(`échec lancement ${cur.id} : ${message}`);
-        break;
+        // Cette file s'arrête pour ce passage (au plus un essai de lancement consommé par file et par passage, même
+        // pendant une panne de Kaggle) ; l'autre file continue.
+        full[l] = true;
+        continue;
       }
     }
     await this.refreshQuota();
