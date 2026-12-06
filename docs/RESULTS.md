@@ -121,3 +121,32 @@ Chaque cache est la sortie d'un notebook sans GPU, montée ensuite en entrée (`
 - **Relecture** : requête `Range` de 1 Mo → 206 avec le bon `content-range` et un contenu identique ; téléchargement complet → 200, 29 988 078 octets identiques au fichier envoyé, en 0,46 s, avec le nom « Test-technique.wav ».
 - **Suppression** : la chanson passe à la corbeille, et son Durable Object est vidé au nettoyage suivant.
 - **Bug trouvé grâce aux journaux du Worker (`wrangler tail`, 21:45 UTC)** : chaque appel du Worker à l'API Kaggle échouait en production avec « Illegal invocation » : le client gardait `fetch` comme méthode de l'objet, ce que le moteur de Cloudflare refuse (Node l'accepte, d'où des tests verts). Conséquence : quota jamais affiché, et aucun job n'aurait pu partir. Corrigé (`worker/src/kaggle.js`) et couvert par un test qui reproduit la contrainte (`worker/test/kaggle.test.mjs`).
+
+## Résumé de la session du 5 au 6 décembre 2026 (mis à jour au fil de l'eau)
+
+- **Jalons terminés** :
+  - M0 socle ;
+  - M1 chanson sur T4 (correctif des NaN en float16, copie locale des poids) ;
+  - M3 un plan vidéo, puis deux en parallèle ;
+  - M6 Worker déployé : mot de passe, file, API Kaggle, relais des fichiers, cron, tests ;
+  - M7 site déployé : toutes les pages de la section 1, application installable.
+- **Jalons commencés** :
+  - M2 : le banc Ministral est fait et Ministral écrit les paroles en production ; les bancs de comparaison (LM d'ACE-Step, Qwen3 pour l'hébreu) attendent une T4.
+  - M4 : le pipeline de clip est écrit et testé sur CPU ; le premier clip de 30 s attend une T4.
+  - M8 : historique git vérifié, README mis à jour.
+- **Mesures clés** :
+  - paroles en ~5 min et chanson courte en ~8 min, démarrage compris, une fois la machine obtenue ;
+  - un plan animé de 5 s en 849 s, deux en parallèle en 823 s ;
+  - clip de 3 min estimé à ~3 h 15.
+- **GPU consommé** : 2,28 h sur 30 h cette semaine (relevé à 05:58 UTC le 6).
+- **Fabrication des clips** : fermée sur le site (`CLIPS_READY = "0"`) tant que le premier clip réel n'est pas validé. Les demandes de clip restent gardées en file.
+- **Problèmes ouverts** :
+  - attentes de 3 à 4 h avant qu'une T4 démarre (B5) ;
+  - session fantôme (B4) ;
+  - graphie du ח à trancher à l'écoute (banc `pron_bench`) ;
+  - chanson standard de 3 min pas encore mesurée de bout en bout.
+- **Prochaine étape** :
+  1. analyser le clip M4 (contrôles, planches de vignettes, temps) ;
+  2. tester un clip depuis le site, puis ouvrir les clips ;
+  3. M5 (clip de 3 min) ;
+  4. décision M2 avec les bancs restants.
