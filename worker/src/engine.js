@@ -252,7 +252,7 @@ export class Engine {
       } else remaining = ahead + total + 60;
       // machine : 'running' (le calcul tourne, ou vient de finir), 'waiting' (lancé mais Kaggle ne l'a pas encore
       // démarré, ou refusé faute de place : toutes les sessions GPU du compte sont occupées), null (en file chez nous).
-      const waitingCapacity = j.status === 'pending' && !!j.waitingCapacity;
+      const waitingCapacity = machinesBusy(j, now);
       const machine = machineOf(j);
       queue.push({
         jobId: j.id, kind: j.kind, target: j.target, status: j.status, held: false, remainingSeconds: Math.round(remaining), totalSeconds: total,
@@ -1257,6 +1257,11 @@ const sessionSeconds = (job, now) => Math.max(0, (now - (job.runningAt || job.st
 const isActive = (j) => j.status === 'pending' || j.status === 'running';
 // 'running' : la session tourne (ou vient de finir, résultat en lecture) ; 'waiting' : lancée, pas encore démarrée
 // par Kaggle, ou refusée faute de place ; null : en file chez nous.
+// Machines occupées, affiché « En attente d'une machine · Bientôt » sans compte à rebours : Kaggle a refusé le lancement
+// faute de place, ou l'a accepté mais ne l'a pas démarré depuis plus de 3 min (file de Kaggle, jusqu'à 4 h mesurées).
+const QUEUED_SHOWN_MS = 180_000;
+const machinesBusy = (j, now) => (j.status === 'pending' && !!j.waitingCapacity)
+  || (j.status === 'running' && !j.runningAt && j.lastStatus === 'QUEUED' && !!j.startedAt && now - j.startedAt > QUEUED_SHOWN_MS);
 const machineOf = (j) => (j.status === 'running' ? (j.lastStatus === 'RUNNING' || TERMINAL.includes(j.lastStatus) ? 'running' : 'waiting') : j.status === 'pending' && j.waitingCapacity ? 'waiting' : null);
 
 // Job terminé (réussi ou annulé) : ses paramètres complets (paroles, descriptions, horodatages) ne servent plus.
@@ -1348,7 +1353,7 @@ function clipEntry(j, c, est, now, aheadClips) {
   const phase = (j.params && j.params.phase) || null;
   const done = (c && c.runS) || 0;
   const rest = j.needS > 0 ? j.needS : Math.max(600, total - done);
-  const waitingCapacity = j.status === 'pending' && !!j.waitingCapacity;
+  const waitingCapacity = machinesBusy(j, now);
   const quotaWait = j.status === 'pending' && !!j.quotaWait;
   const stopping = !!j.stop;
   let remaining = null;

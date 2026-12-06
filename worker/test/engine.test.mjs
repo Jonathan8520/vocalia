@@ -745,13 +745,18 @@ test('attente dans la file de Kaggle : ni « en retard » ni comptée dans la du
   await engine.generateSong(s.id);
   await engine.tick(); // lancé chez Kaggle
   kaggle.statuses[s.kernel] = { status: 'QUEUED' }; // pas de machine libre
-  for (let i = 0; i < 180; i++) {
+  clock.advance(60);
+  await engine.tick();
+  let q0 = (await engine.state()).queue.find((j) => j.target === s.id);
+  assert.equal(q0.waitingCapacity, false, 'juste après le lancement : démarrage normal, compte à rebours affiché');
+  for (let i = 0; i < 179; i++) {
     clock.advance(60);
     await engine.tick();
   }
   let q = (await engine.state()).queue.find((j) => j.target === s.id);
   assert.equal(q.machine, 'waiting');
   assert.equal(q.late, false, '3 h dans la file de Kaggle : pas « en retard »');
+  assert.equal(q.waitingCapacity, true, 'file de Kaggle : « en attente d’une machine », sans compte à rebours');
   assert.equal(q.remainingSeconds, q.totalSeconds);
   kaggle.statuses[s.kernel] = { status: 'RUNNING' };
   for (let i = 0; i < 10; i++) {
@@ -759,6 +764,7 @@ test('attente dans la file de Kaggle : ni « en retard » ni comptée dans la du
     await engine.tick();
   }
   q = (await engine.state()).queue.find((j) => j.target === s.id);
+  assert.equal(q.waitingCapacity, false);
   assert.ok(q.remainingSeconds < q.totalSeconds && q.remainingSeconds > 60, `reste ${q.remainingSeconds} s sur ${q.totalSeconds}`);
   kaggle.statuses[s.kernel] = { status: 'COMPLETE' };
   kaggle.results[`${s.kernel}/1`] = { ok: true, outputs: { audio: 'chanson.mp3' }, meta: { duration_s: 180 } };
