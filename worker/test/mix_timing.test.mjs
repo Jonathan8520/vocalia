@@ -12,6 +12,8 @@ test('mélange déduit : demandes explicites de quelques mots dans une autre lan
     ['Une chanson sur Hanouka avec quelques mots hébreu', 'he'],
     ['avec quelques mots d’hébreu', 'he'],
     ["avec quelques mots d'hébreu", 'he'],
+    ['Une chanson sur Hanouka avec quelques mots d hébreu', 'he'], // apostrophe oubliée au téléphone
+    ['un peu d hebreu', 'he'],
     ['Quelques mots en Hébreu pour la fin', 'he'],
     ['quelques mots en hebreu', 'he'], // sans accent
     ["QUELQUES MOTS D'HEBREU", 'he'],

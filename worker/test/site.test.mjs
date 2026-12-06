@@ -15,7 +15,7 @@ import { DESCRIBING } from './fixtures.mjs';
 
 
 const DESCRIPTIONS = [
-  'Une chanson sur Hanouka avec quelques mots hébreu', 'avec quelques mots d’hébreu', "avec quelques mots d'hébreu",
+  'Une chanson sur Hanouka avec quelques mots hébreu', 'avec quelques mots d’hébreu', "avec quelques mots d'hébreu", 'quelques mots d hébreu', 'un peu d hebreu', 'une chanson qui parle d amour',
   'Quelques mots en Hébreu pour la fin', 'quelques mots en hebreu', "QUELQUES MOTS D'HEBREU", 'quelques mots hébreux',
   'des mots hébreux', 'quelques expressions hébraïques', 'une expression hébraïque comme Mazal tov', 'un mot en hébreu à la fin',
   'un ou deux mots en hébreu', 'quelques petits mots doux en hébreu', 'quelques mots de mon enfance en arabe', "un peu d'hébreu",
