@@ -11,6 +11,7 @@ Toutes les exécutions sont en mode batch (nouvelle version qui s'arrête à la 
 | 2026-12-06 | vocalia-dev-paroles-ministral (v1) | T4 x2 | 357 s (file d'attente : ~4 h, de 20:43 à ~00:39 UTC) | ~0,1 h | M2 : banc de paroles Ministral 3 8B, 3 descriptions × 2 essais | OK : 4 sur 6 passent les contrôles au premier essai |
 | 2026-12-06 | vocalia-dev-chanson (v3) | T4 x2 | 1 717 s (démarrage immédiat à 00:47 UTC) | ~0,48 h | M1 : même chanson, DiT en float32, LM sur la seconde T4, cache des poids attaché | **OK** : première chanson générée (60 s, 2 candidates) ; chargement des modèles anormalement lent (25 min, voir ci-dessous) |
 | 2026-12-06 | vocalia-dev-video (v2) | T4 x2 | 372 s (v1 restée en file d'attente depuis 00:32, remplacée à 01:26 avant son démarrage) | ~0,1 h | M3 : banc FLUX.2 klein + Wan 2.2, copie locale des poids | **Échec** après la première image clé : déplacement de fichier entre `/tmp` et `/kaggle/working` (deux disques). Mesures utiles : installation de ComfyUI 51 s ; **copie des 9 fichiers de poids (44,9 Go) en 202 s, 222 Mo/s** ; démarrage des 2 serveurs 46 s ; image clé FLUX.2 klein (chargement compris) 70 s. Corrigé (`shutil.move`), relancé dès qu'une T4 se libère |
+| 2026-12-06 | vocalia-dev-video (v3) | T4 x2 | 2 071 s (02:08 → 02:43 UTC) | ~0,58 h | M3 : 3 images clés FLUX.2 klein, 1 plan Wan 2.2 seul, puis 2 plans en parallèle (un par T4) | **OK** : 3 plans de 5 s en 832×480, 81 images à 16 i/s, aucun noir ni figé (voir « M3 » ci-dessous) |
 | 2026-12-06 | vocalia-c-… (paroles, lancé par le Worker déployé) | T4 x2 | ~5 min de la demande aux paroles prêtes (01:34 → 01:39 UTC, démarrage compris) | ~0,07 h | M6 : paroles par Ministral, chanson courte avec quelques mots d'hébreu | OK ; en-tête en markdown resté dans les paroles, corrigé (voir ci-dessous) |
 | 2026-12-06 | vocalia-c-… (musique, même notebook, version 2) | T4 x2 | 365 s de session ; ~8 min du clic « Créer la musique » à « prête » sur le site | ~0,1 h | M1 + M6 : chanson de 60 s de bout en bout depuis le site | **OK** : contrôles réussis, rappel Whisper 0,93, paroles synchronisées (confiance 0,83) |
 
@@ -39,6 +40,48 @@ Chanson de test (description générique : Hanouka, petits-enfants, « quelques 
 - **Prononciation** : couche active (graphie provisoire du ח : « r », 3 vers changés) : « 'Hag 'Hanouka saméa'h » chanté « Rag Ranouka saméar ». Whisper entend « A granoutin sa méa », « Ragrin… » : le son de gorge est présent, pas « Anouka ». Le banc `pron_bench` tranchera entre les graphies ; **Jonathan doit écouter**.
 - **Paroles synchronisées** : 12 vers datés sur 16 chantables (couverture 0,75, précision 0,73, confiance 0,83). Sur le site en ligne (Playwright, Pixel 7) : toucher le vers n = 5 (t = 21,9 s) relance la lecture à 22,1 s et l'allume ; vers n = 11 (t = 42,1 s) : 43,1 s. Zéro erreur dans la console. Lecture et téléchargement par le relais signé du Worker : OK.
 - Restent à affiner : la description musicale garde une partie en français quand Ministral écrit la ligne MUSIQUE en français (sans effet visible ici) ; `bpm` et `keyscale` ne sont pas remontés du LM d'ACE-Step.
+
+## M3 : un plan vidéo, puis deux en parallèle (2026-12-06)
+
+Notebook `vocalia-dev-video` (v3), commit 81d6eb5 plus le correctif `shutil.move`, T4 x2.
+- **Images clés** : FLUX.2 [klein] 4B, 4 étapes, 1248×720.
+- **Animation** : Wan 2.2 I2V A14B en GGUF Q4_K_M (bruit fort et bruit faible) avec le LoRA lightx2v.
+  - 4 étapes, coupure à 2, shift 5, cfg 1, euler/simple ;
+  - 832×480, 81 images à 16 i/s, soit 5,06 s ;
+  - encodeur de texte umt5-xxl fp8, VAE Wan 2.1.
+
+| Étape | Temps mesuré |
+|---|---|
+| Installation de ComfyUI | 36 s |
+| Copie locale des 9 fichiers de poids (44,9 Go, D14) | 203 s (223 Mo/s) |
+| Démarrage des 2 serveurs ComfyUI (un par T4) | 54 s |
+| Image clé A (premier chargement de FLUX.2 klein compris) | 70 s |
+| Image clé B (sans référence) / C (avec la référence A) | 10 s / 20 s |
+| **Plan A seul** (5 s animées, chargement de Wan compris) | **854 s (14,2 min)** ; génération 849 s |
+| **Plans B et C en parallèle** (un par T4) | **823 s pour les deux** (B 766 s, C 823 s) |
+| Session complète | 2 071 s (34,5 min) |
+
+- **Mémoire** :
+  - GPU 0 : 14,46 Go de pic, sur 15 ;
+  - GPU 1 : 12,57 Go en parallèle ;
+  - RAM : 20,2 Go pour un plan seul, 25,9 Go pour deux plans en parallèle, sur 31.
+  - Ça tient, mais sans grande marge : pas de troisième processus pendant les plans.
+- **Contrôles automatiques** : les 3 plans passent.
+  - 81 images chacun ;
+  - aucune seconde noire ni figée ;
+  - mouvement moyen (YDIF) de 2,59, 2,89 et 1,80.
+- **Lecture des planches de vignettes** : de vraies animations, pas des zooms.
+  - Plan A : une grand-mère en dessin chaleureux (style demandé) souffle les bougies d'un gâteau ; la fumée apparaît et ses expressions changent.
+  - Plan B : réaliste ; un couple sous des guirlandes lumineuses danse lentement, se rapproche puis s'enlace.
+  - Plan C : dessin ; la grand-mère du plan A, assise sur un banc fleuri, fait un signe de la main.
+  - La référence garde le même personnage de A à C (visage, lunettes, cheveux, pull gris).
+  - Aucun défaut visible sur les vignettes (mains, visages).
+- **Débit** : 2 plans de 5 s toutes les ~14 min sur T4 x2, soit environ 7 min par plan unique.
+  - Clip de 3 minutes (36 plans) : ~4 h 10 sans réutilisation.
+  - Avec environ 24 plans uniques (refrains réutilisés) : ~2 h 50 d'animation.
+  - Total estimé : environ 3 h 15, avec la copie des poids, les images clés, l'interpolation et le montage.
+  - C'est dans l'objectif de moins de 4 h ; à confirmer en M5.
+- **Clip de 30 s (M4)** : 6 plans uniques, soit 3 tours de 2 plans (~42 min), plus ~10 min de mise en route et de montage, soit **environ 55 min**.
 
 ## M2 : banc de paroles Ministral 3 8B (2026-12-06)
 
