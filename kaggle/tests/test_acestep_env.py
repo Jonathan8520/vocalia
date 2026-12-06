@@ -5,6 +5,7 @@ Lancer : cd kaggle && python3 -m unittest discover -s tests"""
 import os
 import random
 import sys
+import threading
 import types
 import unittest
 from unittest import mock
@@ -12,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from pipeline import acestep_env as ae  # noqa: E402
-from pipeline import song  # noqa: E402
+from pipeline import common, song  # noqa: E402
 
 try:
     import torch
@@ -670,6 +671,26 @@ class SongGenerateTests(unittest.TestCase):
         self.assertEqual(self.job.result["meta"]["nan_first"], ["vae.decoder.block.3"])
 
 
+class FakeWorker:
+    """Faux Worker de progress_url : garde les corps reçus (dans l'ordre) ; stop(body) -> répond {"stop": true} à partir
+    de ce message (chanson supprimée) ; fail : le réseau est coupé (exception à chaque POST)."""
+    URL = "https://worker.invalid/api/progress/job000000001?exp=1&sig=s"
+
+    def __init__(self, stop=None, fail=False):
+        self.bodies, self.urls, self.stop, self.fail, self.stopped = [], [], stop, fail, False
+
+    def __call__(self, url, body, timeout=10):
+        self.urls.append(url)
+        self.bodies.append(dict(body))
+        if self.fail:
+            raise OSError("réseau coupé")
+        self.stopped = self.stopped or bool(self.stop and self.stop(body))
+        return {"ok": True, "stop": self.stopped}
+
+    def steps(self):
+        return [(b["step"], b.get("done"), b.get("total")) for b in self.bodies]
+
+
 class SongRunTests(unittest.TestCase):
     """song.run de bout en bout avec ACE-Step, Whisper et ffmpeg en bouchons : chanson standard, 2 candidates."""
 
@@ -689,10 +710,12 @@ class SongRunTests(unittest.TestCase):
             import copy
             self.saved = copy.deepcopy(self.result)
 
-    def run_standard(self, gpu=None, peaks=None, gpus=2, fails=(), plan=None, extra=None, transcribers=None):
+    def run_standard(self, gpu=None, peaks=None, gpus=2, fails=(), plan=None, extra=None, transcribers=None,
+                     worker=None):
         """Chanson standard, 2 candidates, graine 42 ; gpu : FakeCuda du GPU du DiT (sinon pas de CUDA) ; gpus : nombre
         de GPU vus par song (0 : session Kaggle sans GPU) ; fails : graines dont la candidate échoue aux contrôles ;
-        plan : comportement de chaque appel d'ACE-Step (FakeAceStep)."""
+        plan : comportement de chaque appel d'ACE-Step (FakeAceStep) ; worker : faux Worker (FakeWorker) qui reçoit
+        l'avancement sur progress_url (job.stopped : l'arrêt demandé, common.Stopped)."""
         import tempfile
         fake = FakeAceStep(langs={1: "he"}, gpu=gpu, plan=plan)  # chaque appel a sa phase 1 : langue devinée propre
         inference = types.ModuleType("acestep.inference")
@@ -703,7 +726,10 @@ class SongRunTests(unittest.TestCase):
         pkgs["acestep"].inference = inference
         dit = dit_handler()
 
+        self.checked = []
+
         def report(path, lyrics, tr, **kw):  # la graine 43 est la plus intelligible
+            self.checked.append(path)
             ok = not any(f"/{x}.wav" in path for x in fails)
             return {"verdict": {"pass": ok}, "intelligibility": {"recall": 0.9 if "43" in path else 0.5},
                     "signal": {"duration_s": 179.5}}
@@ -726,6 +752,9 @@ class SongRunTests(unittest.TestCase):
         job = self.Job({"type": "song", "lyrics": "[Verse]\nUne chanson pour toi\n[Chorus]\nLa la la",
                         "style": "variete", "voice": "femme", "duration": "standard", "candidates": 2, "seed": 42,
                         "keep_candidates": True, **(extra or {})})
+        if worker is not None:
+            job.params["progress_url"] = FakeWorker.URL
+        self.post = worker or mock.Mock(return_value={"stop": False})
         dit_gpu = (lambda h: (gpu, 0)) if gpu is not None else REAL_DIT_GPU
         self.load = mock.Mock(return_value=(dit, "llm"))
         self.transcriber = mock.Mock(return_value=types.SimpleNamespace(source="t"), side_effect=transcribers)
@@ -735,10 +764,14 @@ class SongRunTests(unittest.TestCase):
                                     encode_mp3=mp3, Transcriber=self.transcriber,
                                     cpu_setup=mock.Mock(return_value={"threads": 4, "threads_default": 2, "nproc": 4}),
                                     ram_peak_gib=mock.Mock(return_value=1.5),
-                                    sync_lyrics=sync, _gpus=lambda: gpus), \
+                                    sync_lyrics=sync, _gpus=lambda: gpus, post_json=self.post), \
                 mock.patch.multiple(ae, install=mock.DEFAULT, checkpoints=mock.Mock(return_value=("ck", "cache")),
                                     load=self.load, log=mock.DEFAULT, _dit_gpu=dit_gpu, release=self.release):
-            song.run(job)
+            job.stopped = None
+            try:
+                song.run(job)
+            except common.Stopped as e:
+                job.stopped = e
             files = sorted(os.listdir(work))
         return job, fake, files
 
@@ -900,6 +933,108 @@ class SongRunTests(unittest.TestCase):
     def test_sans_gpu_aucune_candidate(self):
         with self.assertRaises(ae.GenerationFailed):
             self.run_standard(gpus=0, peaks={}, plan={0: "raise"})
+
+    # ---------- avancement envoyé au Worker (progress_url) et arrêt d'une chanson supprimée ----------
+
+    def test_avancement_sans_gpu_dans_l_ordre(self):
+        # Session CPU, la première candidate échoue : musique et contrôles de chaque candidate (numéro à partir de 1,
+        # 2 au plus), puis paroles synchronisées et MP3. Rien d'autre que des étapes et des nombres.
+        w = FakeWorker()
+        job, fake, files = self.run_standard(gpus=0, peaks={}, fails=(42,), worker=w)
+        self.assertIsNone(job.stopped)
+        self.assertEqual(w.steps(), [("musique", 1, 2), ("controles", 1, 2), ("musique", 2, 2), ("controles", 2, 2),
+                                     ("synchro", None, None), ("encodage", None, None)])
+        self.assertTrue(all(set(b) <= {"step", "done", "total"} for b in w.bodies))
+        self.assertEqual(set(w.urls), {FakeWorker.URL})
+        self.assertEqual(files, ["candidat_0.mp3", "chanson.mp3"])
+        self.assertNotIn("stopped", job.result)
+
+    def test_avancement_premiere_candidate_reussie(self):
+        # La première passe : jamais de message « musique 2 » (le Worker n'annonce donc pas de seconde candidate).
+        w = FakeWorker()
+        job, fake, _ = self.run_standard(gpus=0, peaks={}, worker=w)
+        self.assertEqual(w.steps(), [("musique", 1, 2), ("controles", 1, 2), ("synchro", None, None),
+                                     ("encodage", None, None)])
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_avancement_sur_gpu(self):
+        # Sur GPU, les candidates sont faites en lots : un message pour la musique, un pour les contrôles.
+        w = FakeWorker()
+        job, fake, files = self.run_standard(worker=w)
+        self.assertEqual(w.steps(), [("musique", 1, 2), ("controles", 1, 2), ("synchro", None, None),
+                                     ("encodage", None, None)])
+        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual(files, ["candidat_0.mp3", "chanson.mp3"])
+
+    def test_avancement_erreurs_reseau_sans_effet(self):
+        # Réseau coupé (ou Worker en panne) : la chanson est faite comme sans avancement.
+        w = FakeWorker(fail=True)
+        job, fake, files = self.run_standard(gpus=0, peaks={}, fails=(42,), worker=w)
+        ref, ref_fake, ref_files = self.run_standard(gpus=0, peaks={}, fails=(42,))
+        self.assertIsNone(job.stopped)
+        self.assertEqual(len(w.bodies), 6)  # tous tentés, aucun n'a arrêté la chanson
+        self.assertEqual((files, job.result["qa"]["chosen"], len(fake.calls)), (ref_files, 1, len(ref_fake.calls)))
+        self.assertEqual(job.result["outputs"], ref.result["outputs"])
+
+    def test_avancement_worker_lent_jamais_bloquant(self):
+        # Worker qui ne répond pas : chaque début d'étape attend sa réponse au plus WAIT_S, la chanson est livrée.
+        gate = threading.Event()
+
+        def stuck(url, body, timeout=10):
+            gate.wait(5)
+            return {"stop": False}
+
+        self.addCleanup(gate.set)
+        with mock.patch.multiple(common.Progress, WAIT_S=0.05, CLOSE_S=0.05):
+            job, _, files = self.run_standard(gpus=0, peaks={}, worker=stuck)
+        self.assertIsNone(job.stopped)
+        self.assertEqual(files, ["chanson.mp3"])
+
+    def test_arret_avant_une_nouvelle_candidate(self):
+        # Chanson supprimée pendant les contrôles de la première (qui échoue) : pas de seconde candidate, Whisper
+        # n'est pas libéré pour elle, ni paroles synchronisées ni MP3 ; les appels faits restent dans result.json.
+        w = FakeWorker(stop=lambda b: b["step"] == "musique" and b.get("done") == 2)
+        job, fake, files = self.run_standard(gpus=0, peaks={}, fails=(42,), worker=w)
+        self.assertIsInstance(job.stopped, common.Stopped)
+        self.assertEqual(job.stopped.where, "musique")
+        self.assertEqual(len(fake.calls), 1)
+        self.assertEqual(self.transcriber.call_count, 1)
+        self.assertEqual((self.sync_tr, files), ([], []))
+        self.assertEqual(job.saved["meta"]["batches"]["calls"], 1)
+        self.assertEqual(w.steps()[-1], ("musique", 2, 2))
+
+    def test_arret_avant_les_controles(self):
+        # Chanson supprimée pendant la musique : l'arrêt est lu au début des contrôles, qui ne sont pas faits.
+        w = FakeWorker(stop=lambda b: b["step"] == "controles")
+        job, fake, files = self.run_standard(gpus=0, peaks={}, worker=w)
+        self.assertEqual(job.stopped.where, "controles")
+        self.assertEqual((len(fake.calls), self.checked, files), (1, [], []))
+        self.release.assert_not_called()
+
+    def test_arret_avant_les_paroles_synchronisees_et_le_mp3(self):
+        for step in ("synchro", "encodage"):
+            with self.subTest(step=step):
+                w = FakeWorker(stop=lambda b, step=step: b["step"] == step)
+                job, _, files = self.run_standard(gpus=0, peaks={}, worker=w)
+                self.assertEqual(job.stopped.where, step)
+                self.assertEqual(len(self.sync_tr), 0 if step == "synchro" else 1)
+                self.assertEqual(files, [])  # aucun MP3
+                self.assertEqual(w.steps()[-1][0], step)
+
+    def test_arret_avant_la_musique(self):
+        # Supprimée pendant l'installation ou le chargement : aucune candidate.
+        w = FakeWorker(stop=lambda b: True)
+        job, fake, files = self.run_standard(worker=w)
+        self.assertEqual((job.stopped.where, len(fake.calls), files), ("musique", 0, []))
+
+    def test_sans_lien_aucun_message(self):
+        # Worker plus ancien ou banc d'essai (pas de progress_url) : rien n'est envoyé, aucun fil lancé.
+        before = threading.active_count()
+        job, _, files = self.run_standard(gpus=0, peaks={}, fails=(42,))
+        self.post.assert_not_called()
+        self.assertEqual(threading.active_count(), before)
+        self.assertIsNone(job.stopped)
+        self.assertEqual(files, ["candidat_0.mp3", "chanson.mp3"])
 
     @unittest.skipIf(torch is None, "torch absent")
     def test_cpu_setup_tous_les_processeurs(self):

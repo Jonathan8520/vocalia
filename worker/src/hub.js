@@ -63,7 +63,7 @@ export class Hub extends DurableObject {
   async get(id) {
     return (await this.engine.store.get(`c:${id}`)) || null;
   }
-  // Avancement d'un clip (POST du notebook sur progress_url, signature déjà vérifiée par le Worker).
+  // Avancement d'un clip ou d'une chanson (POST du notebook sur progress_url, signature déjà vérifiée par le Worker).
   progress(jobId, body) {
     return this.engine.progress(jobId, body);
   }

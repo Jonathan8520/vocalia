@@ -1,6 +1,6 @@
 // Vocalia : application d'une seule page (routage par #), sans framework.
 import { api, ApiError, login, session, upload } from './api.js';
-import { STYLES, VISUALS, clipSeconds, clock, cover, dateFr, esc, icon, iso, labelOf, lyricsHtml, minutes, morph, shortEta, smoothDetails, toast } from './ui.js';
+import { STYLES, VISUALS, clipSeconds, clock, cover, dateFr, esc, icon, iso, labelOf, lyricsHtml, minutes, morph, shortEta, smoothDetails, songStep, toast } from './ui.js';
 import { LANGUAGES, MAX_MIX_IDEAS, MIX_LANGUAGES, cleanLang, deLang, ideasFor, inferMix, langName, langSummary, mainDir, mixExpressionCount, phraseKey } from './langues.js';
 import { cleanTiming, syncLyrics } from './synchro.js';
 import { KEYS_FIRST, activeQueue, cap, cleanImportTitle, clipStage, clipsLeft, reserveText, importLanguage, karaokeNote, karaokeOf, keyLabel, keysGridHtml, keysOf, lyricsHeader, quotaTooLow, readyAtOf, readyFr, stageBars, stagesHtml, startsFr } from './clip.js';
@@ -597,6 +597,10 @@ function waitingBlock(c, job, what) {
   const queued = job && job.status === 'pending';
   const label = queued ? 'Dans la file d\'attente' : job && job.machine === 'waiting' ? 'En attente d\'une machine' : 'En cours de création';
   const late = job && job.late;
+  // Chanson : étape envoyée par son notebook (musique, vérification…). Sans elle (ancien pipeline, messages perdus),
+  // une seconde version seulement supposée par le Worker (job.second) n'est jamais annoncée comme refaite.
+  const step = songStep(job);
+  const note = step ? esc(step) : !late && job && job.second ? 'Un peu plus long que prévu&nbsp;: Vocalia vérifie que tout s\'entend bien.' : '';
   return `
     <div class="waiting">
       <div class="vinyl" style="--label:${color}"></div>
@@ -604,8 +608,8 @@ function waitingBlock(c, job, what) {
       ${late ? `<p class="eta">Bientôt</p>
       <p class="muted">Ça prend plus longtemps que prévu${job.cpu ? '' : '&nbsp;: les machines de calcul gratuites sont très demandées en ce moment'}. ${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dès que possible.</p>` : `
       <p class="eta" data-eta="${Date.now() + remaining * 1000}">${shortEta(remaining)}</p>
-      <p class="muted">${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dans <span data-eta-text>${minutes(remaining)}</span>.</p>
-      ${job && job.second ? '<p class="muted small">Un peu plus long que prévu&nbsp;: Vocalia vérifie que les paroles s\'entendent bien et refait la musique si besoin.</p>' : ''}`}
+      <p class="muted">${esc(what)} arrive${what.endsWith('s') ? 'nt' : ''} dans <span data-eta-text>${minutes(remaining)}</span>.</p>`}
+      ${note ? `<p class="muted small">${note}</p>` : ''}
       <div class="progress" aria-hidden="true"><span data-progress="${total}" style="width:${Math.min(97, Math.max(4, 100 * (1 - remaining / (total + (queued ? remaining : 0)))))}%"></span></div>
       <p class="muted small">Tu peux fermer cette page&nbsp;: tout est gardé dans «&nbsp;Mes créations&nbsp;».</p>
     </div>`;
@@ -831,7 +835,7 @@ function viewSong(id, fromPoll = false) {
   if (fromPoll && playing && !playing.paused) return;
   if (!c) return render(`${songHeader()}<div class="empty"><h2>Chanson introuvable</h2><p class="muted">Elle a peut-être été supprimée.</p></div>`, `none-${id}`);
   const job = jobFor(c);
-  const key = `${c.id}-${c.status}-${c.updatedAt}-${job ? `${job.status}-${job.machine}-${job.waitingCapacity}-${!!job.late}-${!!job.second}` : ''}`;
+  const key = `${c.id}-${c.status}-${c.updatedAt}-${job ? `${job.status}-${job.machine}-${job.waitingCapacity}-${!!job.late}-${!!job.second}-${songStep(job)}` : ''}`;
   const keep = fromPoll && playing && playing.currentTime > 0 ? { src: mediaPath(playing), t: playing.currentTime } : null;
   // Même contenu qu'avant (mise à jour automatique) : on ne redessine pas, on rafraîchit seulement les liens.
   if (fromPoll && current.key === key) {
