@@ -157,6 +157,16 @@ Chaque cache est la sortie d'un notebook sans GPU, montée ensuite en entrée (`
 - Réseau : Hugging Face à ~308 Mo/s (1,19 Go en 3,9 s), `git clone` GitHub OK, `pip install` OK.
 - Délai de démarrage : ~20 s de file d'attente avant le passage en « running ».
 
+## Session CPU Kaggle mesurée (2026-12-06, sonde `vocalia-dev-sonde-cpu`, sans GPU)
+
+But : savoir si une partie du travail peut éviter la file d'attente des T4 (B5).
+
+- **Démarrage** : poussée à 08:07:04 UTC, « running » à 08:07:12, alors que les deux places GPU du compte étaient prises (une en cours, une en file). La limite « 2 sessions » de Kaggle ne compte que les sessions GPU.
+- **Machine** : 4 processeurs logiques (torch n'utilise que 2 fils, donc 2 cœurs physiques probables), Intel Xeon 2,20 GHz, AVX2 et FMA, ni AVX-512 ni bf16 natif ; 31,3 Go de RAM ; `/kaggle/working` 20 Go.
+- **Débit** : multiplication de matrices 2048 × 2048 à 129 GFLOPS en float32, 0,3 GFLOPS en bfloat16 (émulé : à éviter absolument sur CPU).
+- **llama.cpp** : la roue précompilée `llama-cpp-python` 0.3.38 (CPU, 33 Mo) s'installe en 3,6 s depuis l'index de son auteur.
+- Durée totale 766 s, presque entièrement le test bfloat16 (sans lui : moins d'une minute).
+
 ## Worker Cloudflare mesuré en production (2026-12-05)
 
 - **Import d'un fichier de 30 Mo** (WAV synthétique de 170 s, aucun contenu personnel ; supprimé après le test) depuis le conteneur de développement, par le relais Pages : envoi accepté en 3,5 s puis 4,2 s (deux essais). Pas de dépassement du temps CPU du plan gratuit : le Worker transmet le flux au Durable Object `Files` sans le garder en mémoire.
