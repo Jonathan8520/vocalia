@@ -107,7 +107,7 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
 
 - **Écart avec le plan du clip** (CLIP_PIPELINE 4.7.5 et annexe B : « au plus 2 suites par clip ») : le Worker lance **au plus 2 suites automatiques** (`MAX_AUTO_SUITES`) quand une session s'arrête avec des plans sauvegardés (`partial: true`). Ensuite le clip passe en erreur avec le message « ce qui est fait est gardé ». Chaque « Réessayer » de la mère remet le compteur automatique à zéro et peut lancer une suite de plus, jusqu'à **6 suites au total** (`MAX_SUITES`), plus la phase 1 et la phase 2 ; chaque session reste plafonnée par `deadline_s` (9 h au plus).
 - **Garde-fous** : une suite automatique ne demande que 1,25 × le travail restant (plans de `todo` × rythme mesuré + 25 min fixes + post-production), sans la réserve de 2 h, et son échéance est ramenée à ce travail ; un « Réessayer » passe le garde-fou complet (1,25 × reste + 2 h de réserve), relu avant chaque lancement. Un clip ne peut donc pas vider le quota de la semaine sans qu'elle ait cliqué plusieurs fois, et jamais en entamant la réserve.
-- **Au-delà de 6 suites** : « Réessayer » repart de la phase 2 (images gardées, nouvelle graine) et le site ne promet plus de garder les plans faits (message d'erreur ordinaire).
+- **Au-delà de 6 suites** : « Réessayer » repart de la phase 2 si les images clés sont faites (nouvelle graine), sinon de zéro, et le site ne promet plus de garder les plans faits (message d'erreur ordinaire).
 - **Raison** : refuser toute reprise après 2 suites forcerait la mère à tout recommencer (plusieurs heures de quota perdues) pour un clip presque fini, par exemple après des coupures passagères de Kaggle. Le quota reste protégé par le garde-fou, pas par le nombre de suites.
 - **Alternative écartée** : `MAX_SUITES = 2` plus une seule manuelle, comme le plan. Plus simple, mais elle jette du travail déjà payé en quota. À revoir si les mesures montrent des suites en boucle (le compteur `c.suites` et le temps cumulé `c.spentS` sont gardés sur le clip).
 
@@ -125,4 +125,4 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
   - On ne les essaie que si la mesure du clip complet (M5) dépasse l'objectif ou si Jonathan juge la qualité insuffisante sur les planches.
 - **Marge de mémoire** : 14,5 Go de VRAM sur 15 et 26 Go de RAM sur 31 en parallèle.
   - Aucun autre modèle ne tourne pendant les plans : Whisper, RIFE et l'agrandissement passent avant ou après.
-  - Le 720p natif est exclu sur T4 ; l'agrandissement se fait après coup, s'il tient dans le budget de temps.
+  - Le 720p natif n'est pas tenté : il compte 2,25 fois plus de pixels et il ne reste que 0,5 Go de marge (non mesuré). L'agrandissement se fait après coup, s'il tient dans le budget de temps.
