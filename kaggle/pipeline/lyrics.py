@@ -192,6 +192,10 @@ def parse(text):
     (chanson en hébreu) ; clés « expressions » et « translation », absentes si vides."""
     text = text.replace("\r\n", "\n").strip()
     text = re.sub(r"^```[a-z]*\n|\n```$", "", text)
+    # Markdown en tête de ligne (« **TITRE:** … », « ## PAROLES ») : retiré avant tout, sinon la ligne d'en-tête
+    # n'est pas reconnue et finit chantée (vu le 2026-12-06 : réponse sans « PAROLES: », en gras, avec « --- »).
+    text = re.sub(r"(?m)^[ \t]*(?:#{1,6}[ \t]*|>[ \t]*)?(?:\*\*|__)?[ \t]*(TITRE|MUSIQUE|PAROLES|EXPRESSIONS?|TRADUCTION)"
+                  r"[ \t]*(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?", r"\1:", text)
     title = re.search(r"^\**\s*TITRE\s*\**\s*:\s*(.+)$", text, re.M | re.I)
     music = re.search(r"^\**\s*MUSIQUE\s*\**\s*:\s*(.+)$", text, re.M | re.I)
     expr = re.search(r"^\**\s*EXPRESSIONS?\s*\**\s*:[ \t]*(.*)$", text, re.M | re.I)
@@ -202,7 +206,9 @@ def parse(text):
         text = text[:trad.start()]
     lyr = re.search(r"^\**\s*PAROLES\s*\**\s*:\s*\n?(.*)$", text, re.M | re.I | re.S)
     lyrics = lyr.group(1) if lyr else text
-    lyrics = "\n".join(l for l in lyrics.split("\n") if not re.match(r"^\s*(TITRE|MUSIQUE)\s*:", l, re.I))
+    lyrics = "\n".join(l for l in lyrics.split("\n")
+                       if not re.match(r"^\W*(TITRE|MUSIQUE|PAROLES)\W*:", l, re.I)
+                       and not re.fullmatch(r"\s*(?:-{3,}|\*{3,}|_{3,}|={3,})\s*", l))
     if expr:
         lyrics = "\n".join(l for l in lyrics.split("\n") if not re.match(r"^\W*EXPRESSIONS?\W*:", l, re.I))
         translation = "\n".join(l for l in translation.split("\n") if not re.match(r"^\W*EXPRESSIONS?\W*:", l, re.I))

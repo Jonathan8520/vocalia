@@ -240,6 +240,23 @@ class LyricsPrompt(unittest.TestCase):
         r = lyrics.parse("TITRE: A\nMUSIQUE: b\nPAROLES:\n[Couplet]\nla la")
         self.assertEqual(r, {"title": "A", "caption": "b", "lyrics": "[Verse]\nla la"})
 
+    def test_parse_markdown_sans_paroles(self):
+        # Réponse réelle de Ministral (2026-12-06) : en gras, sans « PAROLES: », avec un séparateur « --- ».
+        raw = ("**TITRE:** *La Toupie qui danse*\n**MUSIQUE:** Folk-pop joyeux, accordéon\n\n---\n"
+               "[Verse 1]\nSévivon qui tourne et qui rit,\n\n[Chorus]\n'Hag 'Hanouka saméa'h !\n")
+        r = lyrics.parse(raw)
+        self.assertEqual(r["title"], "La Toupie qui danse")
+        self.assertEqual(r["caption"], "Folk-pop joyeux, accordéon")
+        self.assertEqual(r["lyrics"], "[Verse 1]\nSévivon qui tourne et qui rit,\n\n[Chorus]\n'Hag 'Hanouka saméa'h !")
+        for raw in ("## TITRE: A\n## MUSIQUE: b\n## PAROLES:\n[Verse]\nla la",
+                    "TITRE : A\nMUSIQUE : b\nPAROLES :\n***\n[Verse]\nla la\n___",
+                    "__TITRE__: A\n__MUSIQUE__: b\n**PAROLES:**\n[Verse]\nla la"):
+            r = lyrics.parse(raw)
+            self.assertEqual((r["title"], r["caption"], r["lyrics"]), ("A", "b", "[Verse]\nla la"), raw)
+        # Un vers qui contient « titre » ou un tiret long reste intact.
+        r = lyrics.parse("TITRE: A\nMUSIQUE: b\nPAROLES:\n[Verse]\nTon titre de gloire — pour toi\n-- la la")
+        self.assertEqual(r["lyrics"], "[Verse]\nTon titre de gloire — pour toi\n-- la la")
+
 
 class FakeTranscriber:
     """Renvoie une transcription fixée selon la langue demandée (aucun modèle)."""
