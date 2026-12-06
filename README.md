@@ -76,9 +76,9 @@ Pour déconnecter tous les appareils déjà connectés, augmente aussi `SESSION_
 
 ## Limites
 
-- **GPU** : 30 h par semaine sur Kaggle, remises à zéro le samedi à 00:00 UTC. Une chanson coûte quelques minutes, un clip plusieurs heures (voir les mesures dans docs/RESULTS.md).
+- **GPU** : 30 h par semaine sur Kaggle, remises à zéro le samedi à 00:00 UTC. Mesuré une fois la machine obtenue : paroles en ~5 min, chanson courte (1 min) en ~8 min ; un clip de 3 min est estimé à ~3 h 15 de GPU (voir docs/RESULTS.md). Le site affiche ce qui reste du quota.
 - **Deux générations à la fois au plus** (limite de Kaggle) : les suivantes attendent leur tour, automatiquement.
-- **File d'attente de Kaggle** : les machines gratuites sont partagées ; aux heures chargées (surtout le samedi, quand les quotas de tout le monde repartent à zéro), une génération peut attendre longtemps avant de démarrer. Le site l'affiche (« En attente d'une machine »).
+- **File d'attente de Kaggle** : les machines gratuites sont partagées ; aux heures chargées (surtout le samedi, quand les quotas de tout le monde repartent à zéro), une génération peut attendre plusieurs heures avant de démarrer (3 à 4 h mesurées, voir docs/BLOCKERS.md, B5). Le site l'affiche (« En attente d'une machine ») et la demande part toute seule dès qu'une machine se libère ; inutile de garder la page ouverte.
 - **Imports** : MP3, M4A, WAV, OGG… jusqu'à 30 Mo et 8 minutes par fichier, 3 Go au total.
 - **Cloudflare gratuit** : 100 000 requêtes par jour, largement assez pour une personne.
 
