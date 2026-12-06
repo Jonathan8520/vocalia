@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { clipSeconds as workerClipSeconds, cleanImportTitle as workerTitle, DEFAULT_ESTIMATES } from '../src/engine.js';
 import { clipSeconds, minutes } from '../../site/js/ui.js';
 import {
+  reserveText,
   activeQueue, cap, cleanImportTitle, clipStage, clipsLeft, hourFr, importLanguage, KARAOKE_MISSED, karaokeNote, karaokeOf, keyLabel, keysGridHtml, keysOf, KEYS_FIRST,
   LYRICS_HEADER_MAX, lyricsHeader, quotaTooLow, readyAtOf, readyFr, stageBars, stagesHtml, startsFr, whenFr,
 } from '../../site/js/clip.js';
@@ -316,13 +317,27 @@ test('activité du site : le job d’une création supprimée qui s’arrête ne
 });
 
 test('Aide : aucune promesse de départ de clip tant que les clips sont fermés', () => {
-  const app = readFileSync(new URL('../../site/js/app.js', import.meta.url), 'utf8');
-  const help = app.slice(app.indexOf('function viewHelp('), app.indexOf('const drawn = render(', app.indexOf('function viewHelp(')));
-  assert.ok(help.length > 200, 'viewHelp trouvée');
-  const closed = help.indexOf('state.clipsReady === false');
-  assert.ok(closed > 0, 'cas « clips fermés » traité');
-  const branch = help.slice(closed + 'state.clipsReady === false'.length, help.indexOf(': clips', closed));
-  assert.doesNotMatch(branch, /clip/i, 'le texte des clips fermés ne parle pas de clip');
+  for (const songCpu of [{}, { courte: true }, { courte: true, standard: true }]) {
+    for (const clips of [0, 3]) {
+      const t = reserveText({ leftS: 20 * 3600, est: DEFAULT_ESTIMATES, songCpu, clipsReady: false, clips, reset: 'samedi 12 décembre' });
+      assert.doesNotMatch(t, /clip/i, JSON.stringify(songCpu));
+      assert.match(t, /samedi 12 décembre/);
+    }
+  }
+});
+
+test('Aide : réserve de la semaine, chansons sur GPU ou sur CPU (SONG_CPU)', () => {
+  const base = { leftS: 7 * 3600, est: { 'song:standard': 840, 'song:courte': 480 }, clipsReady: true, reset: 'samedi', when: 'samedi vers 1 h' };
+  assert.equal(reserveText({ ...base, clips: 1 }),
+    'Il te reste de quoi faire environ <b>30 chansons</b> ou <b>1 clip</b> de 3 minutes. La réserve se remplit à nouveau samedi.');
+  // Chansons standard sur CPU : seules les courtes (sur GPU) puisent dans la réserve.
+  assert.match(reserveText({ ...base, songCpu: { standard: true }, clips: 0 }), /^Il te reste de quoi faire environ <b>52 chansons courtes<\/b>\. Pour un clip.*samedi vers 1 h\.$/);
+  // Toutes les chansons sur CPU : réserve vide, jamais « 0 chanson ».
+  const t = reserveText({ ...base, leftS: 0, songCpu: { courte: true, standard: true }, clips: 0 });
+  assert.doesNotMatch(t, /0 chanson/);
+  assert.match(t, /^Les chansons ne puisent pas dans cette réserve&nbsp;: crée-en autant que tu veux\. Pour un clip/);
+  assert.match(reserveText({ ...base, songCpu: { courte: true, standard: true }, clips: 2 }), /environ <b>2 clips<\/b> de 3 minutes\. La réserve/);
+  assert.match(reserveText({ ...base, leftS: 600, clips: 0 }), /<b>0 chanson<\/b>/);
 });
 
 test('durées affichées : arrondies aux 10 minutes, jamais « h 60 »', () => {

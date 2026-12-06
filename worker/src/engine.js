@@ -307,8 +307,25 @@ export class Engine {
     const byId = new Map(creations.map((c) => [c.id, c]));
     const queue = [];
     const clipsReady = this.clipsReady();
-    const ahead = { gpu: 0, cpu: 0 }; // paroles et chansons en attente devant, par file (elles tournent à côté des clips)
+    // Paroles et chansons en attente devant, par file (elles tournent à côté des clips). Les chansons sur CPU ont leurs
+    // places à elles (capacity().songCpu) : des paroles les dépassent, elles ne comptent donc pas devant elles.
+    const ahead = { gpu: 0, cpu: 0, cpuSong: 0 };
+    const aheadKey = (j) => (isCpuSong(j) ? 'cpuSong' : onGpu(j) ? 'gpu' : 'cpu');
     let aheadClips = 0; // un seul clip à la fois : reste du clip en cours + clips en attente devant
+    // Attente d'une place pour une demande en file : si sa file est pleine (ou, pour une chanson sur CPU, si les
+    // places des chansons sont prises), le plus court reste des paroles et chansons qui l'occupent. Sans cela, des
+    // paroles bloquées derrière des chansons sur CPU afficheraient « dans 8 min » pendant une heure.
+    const cap = this.capacity();
+    const laneOf = (j) => (onGpu(j) ? 'gpu' : 'cpu');
+    const busy = jobs.filter((j) => j.status === 'running');
+    const leftOf = (j) => Math.max(60, (est[estimateKey(j)] || 600) - (j.runningAt ? (now - j.runningAt) / 1000 + START_OVERHEAD_S : 0));
+    const slotWait = (j) => {
+      const inLane = busy.filter((r) => laneOf(r) === laneOf(j));
+      const cpuSongs = busy.filter(isCpuSong);
+      const blockers = isCpuSong(j) && cpuSongs.length >= cap.songCpu ? cpuSongs : inLane.length >= cap[laneOf(j)] ? inLane : [];
+      const left = blockers.filter((r) => r.kind !== 'clip').map(leftOf);
+      return left.length ? Math.min(...left) : 0;
+    };
     for (const j of jobs) {
       if (j.kind === 'clip') {
         if (j.status === 'pending' && !clipsReady) {
@@ -333,7 +350,7 @@ export class Engine {
         const elapsed = j.runningAt ? (now - j.runningAt) / 1000 + START_OVERHEAD_S : 0;
         late = elapsed > total * 1.15;
         remaining = Math.max(late ? 300 : 60, total - elapsed);
-      } else remaining = ahead[onGpu(j) ? 'gpu' : 'cpu'] + total + 60;
+      } else remaining = slotWait(j) + ahead[aheadKey(j)] + total + 60;
       // machine : 'running' (le calcul tourne, ou vient de finir), 'waiting' (lancé mais Kaggle ne l'a pas encore
       // démarré, ou refusé faute de place : toutes les sessions GPU du compte sont occupées), null (en file chez nous).
       const waitingCapacity = machinesBusy(j, now);
@@ -342,7 +359,7 @@ export class Engine {
         jobId: j.id, kind: j.kind, target: j.target, status: j.status, held: false, remainingSeconds: Math.round(remaining), totalSeconds: total,
         startedAt: j.startedAt || null, machine, waitingCapacity, late, phase: null, progress: null, quotaWait: false, startsAt: null,
       });
-      if (j.status === 'pending') ahead[onGpu(j) ? 'gpu' : 'cpu'] += total;
+      if (j.status === 'pending') ahead[aheadKey(j)] += total;
     }
     return {
       creations, queue, quota: quota || null, quotaResetAt: quotaResetAt(quota, now), estimates: est, clipsReady,
@@ -353,6 +370,8 @@ export class Engine {
         const key = estimateKey({ kind: 'song', variant: d, gpu: !this.songOnCpu(d) });
         return [d, est[key] || DEFAULT_ESTIMATES[key]];
       })),
+      // Musique sur CPU par durée : elle ne compte pas dans le quota GPU (page d'aide).
+      songCpu: { courte: this.songOnCpu('courte'), standard: this.songOnCpu('standard') },
       clipPhases: this.clipPhases(), serverTime: now,
     };
   }
@@ -361,6 +380,17 @@ export class Engine {
   // sont gardées dans la file sans lancer de session GPU ; elles partent seules quand CLIPS_READY vaut 1.
   clipsReady() {
     return this.env.CLIPS_READY === '1';
+  }
+
+  // Places de chaque file : sessions GPU (MAX_RUNNING, 2 chez Kaggle), sessions CPU (MAX_RUNNING_CPU) et, parmi elles,
+  // chansons sur CPU (MAX_RUNNING_SONG_CPU ; par défaut toutes les places CPU sauf une, gardée pour les paroles quand
+  // elles sont sur CPU). Au moins une place pour les chansons s'il y a des places CPU : jamais de chanson bloquée.
+  capacity() {
+    const int = (v, d) => (Number.isFinite(parseInt(v, 10)) ? parseInt(v, 10) : d);
+    const gpu = int(this.env.MAX_RUNNING, 2);
+    const cpu = Math.max(0, int(this.env.MAX_RUNNING_CPU, 2));
+    const songCpu = int(this.env.MAX_RUNNING_SONG_CPU, this.lyricsOnCpu() ? cpu - 1 : cpu);
+    return { gpu, cpu, songCpu: cpu ? Math.min(cpu, Math.max(1, songCpu)) : 0 };
   }
 
   // Paroles écrites sur CPU (Ministral quantifié, llama.cpp ; D20) : LYRICS_CPU = "1". Sinon sur GPU (T4).
@@ -872,15 +902,19 @@ export class Engine {
       }
     }
     // Lancement des jobs en attente selon la capacité : deux files, GPU (Kaggle : 2 sessions GPU batch simultanées au
-    // plus, MAX_RUNNING) et CPU (paroles, MAX_RUNNING_CPU), qui ne s'attendent pas l'une l'autre.
+    // plus, MAX_RUNNING) et CPU (paroles, chansons de SONG_CPU ; MAX_RUNNING_CPU, dont MAX_RUNNING_SONG_CPU chansons au
+    // plus), qui ne s'attendent pas l'une l'autre.
     const fresh = await this.activeJobs();
     let running = fresh.filter((j) => j.status === 'running');
-    const max = { gpu: parseInt(this.env.MAX_RUNNING || '2', 10), cpu: parseInt(this.env.MAX_RUNNING_CPU || '2', 10) };
+    const max = this.capacity();
     const full = { gpu: false, cpu: false }; // file pleine pour ce passage (refus de Kaggle faute de place)
     const lane = (j) => (onGpu(j) ? 'gpu' : 'cpu');
     for (let job of fresh.filter((j) => j.status === 'pending')) {
       const l = lane(job);
       if (full[l] || running.filter((j) => lane(j) === l).length >= max[l]) continue;
+      // Chansons sur CPU (SONG_CPU, ~30 à 80 min chacune) : jamais toute la file CPU, pour que des paroles partent
+      // toujours sans attendre (D20).
+      if (l === 'cpu' && job.kind === 'song' && running.filter(isCpuSong).length >= max.songCpu) continue;
       if (job.kind === 'clip') {
         if (!this.clipsReady() || running.some((j) => j.kind === 'clip')) continue;
         if (!job.params.contract) job = await this.upgradeClipJob(job); // demande enregistrée avant le contrat 2
@@ -1689,6 +1723,7 @@ export function estimateKey(job) {
 
 // Job sur GPU (tous, sauf les paroles et les chansons demandées sur CPU ; jobs enregistrés avant D20 : sur GPU).
 export const onGpu = (job) => job.gpu !== false;
+const isCpuSong = (job) => job.kind === 'song' && !onGpu(job);
 
 export function titleFromLyrics(lyrics) {
   for (const raw of String(lyrics || '').split('\n')) {

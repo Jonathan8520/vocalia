@@ -45,6 +45,8 @@ MAX_RUNNING_CPU = "2"
 # Musique sur CPU (D21) : durées envoyées sur une session Kaggle sans GPU (« courte », « standard », séparées par des
 # virgules), qui démarre sans attendre une T4 mais calcule plus lentement. Vide : toutes les chansons sur GPU.
 SONG_CPU = ""
+# Facultatif : MAX_RUNNING_SONG_CPU, chansons sur CPU en même temps (défaut : MAX_RUNNING_CPU − 1, une place CPU
+# toujours gardée pour les paroles).
 # Clip en deux notebooks (CLIP_PHASES = "2") : phase 1 « images » (WEIGHTS_CLIP1), puis phase 2 « animation »
 # (WEIGHTS_CLIP2 + sortie de la phase 1). CLIP_PHASES = "1" : un seul notebook qui enchaîne tout (WEIGHTS_CLIP).
 # Une liste de phase vide retombe sur WEIGHTS_CLIP. vocalia-poids-clip-outils (Whisper, beat_this, RIFE) reste à créer.

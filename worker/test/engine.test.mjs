@@ -865,6 +865,55 @@ test('musique sur CPU (SONG_CPU) : durées listées seulement, mêmes poids, fil
   assert.deepEqual((await engine.state()).songEstimates, { courte: DEFAULT_ESTIMATES['song:courte'], standard: DEFAULT_ESTIMATES['song:standard'] });
 });
 
+test('chansons sur CPU : une place CPU toujours gardée pour les paroles, attente annoncée honnêtement', async () => {
+  const { engine, kaggle, clock } = setup({ SONG_CPU: 'courte,standard', LYRICS_CPU: '1', MAX_RUNNING_CPU: '2' });
+  assert.deepEqual(engine.capacity(), { gpu: 2, cpu: 2, songCpu: 1 });
+  const s1 = await engine.createSong({ lyrics: 'Une\nLa la', duration: 'courte' });
+  const s2 = await engine.createSong({ lyrics: 'Deux\nLa la', duration: 'courte' });
+  await engine.generateSong(s1.id);
+  await engine.generateSong(s2.id);
+  const l1 = await engine.createSong({ description: 'Pour Paul' }); // paroles sur CPU
+  await engine.tick();
+  assert.deepEqual(kaggle.pushes.map((p) => [p.slug, p.gpu]), [[s1.kernel, false], [l1.kernel, false]]); // s2 attend
+  const total = DEFAULT_ESTIMATES['song:courte:cpu'];
+  let q = (await engine.state()).queue.find((e) => e.target === s2.id);
+  assert.equal(q.remainingSeconds, total + total + 60); // fin de s1 (pas encore démarrée), puis la sienne
+  clock.advance(600);
+  kaggle.statuses[s1.kernel] = { status: 'RUNNING' };
+  await engine.tick();
+  q = (await engine.state()).queue.find((e) => e.target === s2.id);
+  assert.ok(q.remainingSeconds < 2 * total + 60, 'le compte à rebours avance avec s1');
+
+  // Une deuxième demande de paroles, file CPU pleine (une chanson, des paroles) : attend la plus courte des deux.
+  const l2 = await engine.createSong({ description: 'Pour Léa' });
+  await engine.tick();
+  assert.equal(kaggle.pushes.length, 2);
+  q = (await engine.state()).queue.find((e) => e.target === l2.id);
+  assert.ok(q.remainingSeconds > DEFAULT_ESTIMATES['lyrics:cpu'] + 60, 'attente d’une place comptée');
+  assert.ok(q.remainingSeconds <= DEFAULT_ESTIMATES['lyrics:cpu'] * 2 + 60);
+
+  // Les paroles finissent : l2 part, s2 attend toujours la place des chansons.
+  kaggle.statuses[l1.kernel] = { status: 'COMPLETE' };
+  kaggle.results[`${l1.kernel}/1`] = { ok: true, meta: { lyrics: '[Couplet]\nPaul', title: 'Paul' }, timings: {} };
+  await engine.tick();
+  assert.deepEqual(kaggle.pushes.slice(2).map((p) => p.slug), [l2.kernel]);
+  // s1 finit : s2 part.
+  kaggle.statuses[s1.kernel] = { status: 'COMPLETE' };
+  kaggle.results[`${s1.kernel}/1`] = { ok: true, outputs: { audio: 'chanson.mp3', size_bytes: 9 }, meta: { duration_s: 60 }, qa: { candidates: [{ verdict: { pass: true }, signal: { duration_s: 60 } }], chosen: 0 } };
+  await engine.tick();
+  assert.deepEqual(kaggle.pushes.slice(3).map((p) => [p.slug, p.gpu]), [[s2.kernel, false]]);
+});
+
+test('places des chansons sur CPU : réglage, bornes, paroles sur GPU', () => {
+  const cap = (env) => setup(env).engine.capacity();
+  assert.equal(cap({ LYRICS_CPU: '1', MAX_RUNNING_CPU: '3' }).songCpu, 2);
+  assert.equal(cap({ LYRICS_CPU: '1', MAX_RUNNING_CPU: '1' }).songCpu, 1); // jamais aucune place : chanson jamais bloquée
+  assert.equal(cap({ LYRICS_CPU: '0', MAX_RUNNING_CPU: '2' }).songCpu, 2); // paroles sur GPU : toute la file
+  assert.equal(cap({ LYRICS_CPU: '1', MAX_RUNNING_CPU: '3', MAX_RUNNING_SONG_CPU: '9' }).songCpu, 3);
+  assert.equal(cap({ MAX_RUNNING_CPU: '0' }).songCpu, 0);
+  assert.equal(cap({ MAX_RUNNING_CPU: 'x' }).cpu, 2);
+});
+
 test('détection « plus de place » : sessions GPU et CPU', () => {
   assert.ok(isCapacityError(new Error('Maximum batch GPU session count of 2 reached')));
   assert.ok(isCapacityError(new Error('Maximum batch CPU session count of 5 reached')));
