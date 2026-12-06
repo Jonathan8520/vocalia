@@ -1,6 +1,8 @@
 """Job « paroles » : titre, paroles structurées et description musicale, écrits par un LLM ouvert.
 
 Moteur par défaut : Ministral 3 8B Instruct (Apache 2.0, français natif), en float16 réparti sur les deux T4.
+Moteur « ministral-cpu » : le même Ministral 3 8B quantifié (GGUF) avec llama.cpp, sur le CPU d'une session Kaggle
+sans GPU, qui démarre en quelques secondes même quand les T4 sont en file d'attente (docs/BLOCKERS.md, B5).
 Moteur « acestep » : le LM 1.7B intégré à ACE-Step (mode description), gardé pour la comparaison M2.
 Moteur « qwen3 » : Qwen3-8B (Apache 2.0, hébreu et yiddish dans ses langues officielles), à comparer pour
 les chansons en hébreu (Ministral n'annonce pas l'hébreu) ; seulement sur demande (banc d'essai).
@@ -12,11 +14,12 @@ sur le site ou déduit de la description par le Worker (« quelques mots d'hébr
 n'est demandé. Avec mix : 1 à 3 expressions courtes, choisies par le parolier selon le thème de la description dans
 une liste fermée (lexique hébreu de pronounce.py pour l'hébreu, fêtes juives comprises) ; aucune n'est imposée.
 Voir langs.py et pronounce.py (graphie chantée)."""
+import os
 import re
 import time
 
 from . import styles
-from .common import find_input_dir, gpu_report, local_copy, log, peak_vram_gb
+from .common import find_input_dir, gpu_report, local_copy, log, peak_vram_gb, pip
 from .langs import (NAMES_FR, TRANSLITERATED, find_idea, language_of, mix_ideas, mix_of, script, spelling,
                     theme_example)
 from .lyricsmetrics import analyze, normalize_tags, verdict
@@ -27,6 +30,13 @@ CACHE_NAME = "ministral-3-8b"
 PATTERNS = ["model-*.safetensors", "model.safetensors.index.json", "config.json", "generation_config.json",
             "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "chat_template.jinja",
             "processor_config.json"]
+
+# Ministral sur CPU (llama.cpp) : roue précompilée de llama-cpp-python (CPU, AVX2) et poids GGUF.
+LLAMA_CPP = "llama-cpp-python==0.3.38"
+LLAMA_CPP_INDEX = "https://abetlen.github.io/llama-cpp-python/whl/cpu"
+GGUF_CACHE = "ministral-3-8b-gguf"
+GGUF_REPO = "mistralai/Ministral-3-8B-Instruct-2512-GGUF"
+GGUF_FILE = "Ministral-3-8B-Instruct-2512-Q4_K_M.gguf"
 
 LANGS = {k: NAMES_FR[k] for k in ("fr", "en", "es", "it", "de", "pt", "he")}  # langues chantées
 VOICE_FR = {"femme": "une chanteuse", "homme": "un chanteur", "duo": "un duo homme et femme"}
@@ -79,8 +89,8 @@ def _mix_rules(language, mix, description=""):
         f"- Mélange de langues : la chanson est en {lang}, avec seulement quelques mots en {name} : 1 à 3 expressions "
         f"courtes (1 à 4 mots) ou quelques mots isolés. Jamais plus d'une expression par vers, et au plus un vers sur "
         f"quatre en contient une. Tout le reste est en {lang}.",
-        f"- Aucune expression n'est imposée : choisis celles qui vont avec le thème et l'occasion de la chanson (une "
-        f"fête, un anniversaire, un mariage...), dans la liste donnée.",
+        "- Aucune expression n'est imposée : choisis celles qui vont avec le thème et l'occasion de la chanson (une "
+        "fête, un anniversaire, un mariage...), dans la liste donnée.",
         f"- Place l'expression en début ou en fin de vers ; un vers voisin, en {lang}, en donne le sens ou le "
         f"prolonge{theme_example(mix, language, description)}, et rime avec elle quand c'est possible.",
     ]
@@ -306,6 +316,50 @@ class Qwen3(Ministral):
         self.model.eval()
 
 
+class MinistralCpu(Ministral):
+    """Ministral 3 8B quantifié (GGUF) avec llama.cpp, sur CPU. Mêmes consignes et même format que la version GPU ;
+    la vitesse est mesurée à part pour la lecture du contexte et pour l'écriture (premier jeton reçu en flux)."""
+    name = "ministral-3-8b-cpu"
+
+    def __init__(self, gguf=None, threads=None):
+        pip(LLAMA_CPP, "--extra-index-url", LLAMA_CPP_INDEX, "--only-binary", "llama-cpp-python")
+        from llama_cpp import Llama
+        path, self.source = self.weights(gguf or GGUF_FILE)
+        self.threads = int(threads or os.environ.get("VOCALIA_CPU_THREADS") or os.cpu_count() or 4)
+        t = time.time()
+        self.llm = Llama(model_path=path, n_ctx=8192, n_threads=self.threads, n_batch=512, verbose=False)
+        self.load_s = round(time.time() - t, 1)
+        log(f"Ministral GGUF : {os.path.basename(path)}, {self.threads} fils, chargé en {self.load_s} s")
+
+    @staticmethod
+    def weights(fname):
+        d = find_input_dir(GGUF_CACHE)
+        if d and os.path.isfile(os.path.join(d, fname)):
+            return os.path.join(d, fname), "cache"
+        from huggingface_hub import hf_hub_download
+        return hf_hub_download(GGUF_REPO, fname, local_dir="/tmp/vocalia/" + GGUF_CACHE), "huggingface"
+
+    def generate(self, system, user, temperature=0.8, max_new_tokens=900):
+        msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        t0 = time.time()
+        first, parts, n = None, [], 0
+        for ch in self.llm.create_chat_completion(messages=msgs, temperature=temperature, top_p=0.95,
+                                                   max_tokens=max_new_tokens, stream=True):
+            delta = ch["choices"][0].get("delta", {}).get("content")
+            if delta:
+                if first is None:
+                    first = time.time()
+                parts.append(delta)
+                n += 1
+        end = time.time()
+        first = first or end
+        prompt_tokens = len(self.llm.tokenize((system + "\n" + user).encode()))  # sans les balises du modèle
+        gen_s = max(end - first, 1e-3)
+        return "".join(parts), {"tokens": n, "seconds": round(end - t0, 1), "prompt_s": round(first - t0, 1),
+                                "prompt_tokens_approx": prompt_tokens, "tokens_per_s": round(max(n - 1, 0) / gen_s, 2),
+                                "threads": self.threads}
+
+
 class AceStepLM:
     """Le LM d'ACE-Step en mode description (create_sample)."""
     name = "acestep-lm-1.7b"
@@ -335,7 +389,7 @@ class AceStepLM:
 
 
 def _engine(name):
-    return {"acestep": AceStepLM, "qwen3": Qwen3}.get(name, Ministral)()
+    return {"acestep": AceStepLM, "qwen3": Qwen3, "ministral-cpu": MinistralCpu}.get(name, Ministral)()
 
 
 def write_checked(engine, p, tries=3):
