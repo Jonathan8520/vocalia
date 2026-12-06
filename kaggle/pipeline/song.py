@@ -57,6 +57,8 @@ def run(job):
     if device == "cpu":
         job.result["meta"]["cpu"] = cpu_setup()
     dit, llm = acestep_env.load(device=device)
+    if device == "cpu" and p.get("lm_quant") == "int8":  # banc d'essai seulement (le Worker ne l'envoie pas)
+        job.result["meta"]["cpu"]["lm_quant"] = acestep_env.quantize_lm(llm)
     job.stop("chargement_modeles")
     log(gpu_report() if device == "cuda" else f"Sans GPU : DiT, LM et Whisper sur CPU ({job.result['meta']['cpu']})")
 
@@ -99,7 +101,9 @@ def run(job):
 
     # Hébreu sans niqqud pour ACE-Step : le tokenizer Qwen3 découpe les points-voyelles en octets (sans effet ailleurs).
     kw = dict(caption=cap, lyrics=strip_niqqud(sung), vocal_language=language, duration=target, bpm=bpm,
-              keyscale=keyscale, inference_steps=8, shift=3.0, thinking=True)
+              keyscale=keyscale, inference_steps=8, shift=3.0, thinking=p.get("thinking") is not False)
+    # thinking=False (banc d'essai seulement) : le LM ne fait que la phase 1 (métadonnées), pas les codes audio ; le
+    # DiT compose seul à partir de la légende et des paroles. Plus rapide, qualité à juger à l'écoute.
     gen_dir = os.path.join(TMP, "gen")
     tr = None
 
@@ -123,7 +127,7 @@ def run(job):
 
     if device == "cpu" and n > 1:
         audios, reports = generate_until_pass(job, dit, llm, kw, n, target, int(p.get("seed", -1)), gen_dir, check,
-                                              before_next=drop_whisper)
+                                              before_next=drop_whisper, stop_on_pass=not p.get("all_candidates"))
     else:
         job.start("generation_musique")
         try:
@@ -196,14 +200,15 @@ def generate(job, dit, llm, kw, n, duration_s, seed=-1, save_dir=None, api=None)
     return audios
 
 
-def generate_until_pass(job, dit, llm, kw, n, duration_s, seed, save_dir, check, before_next=None):
+def generate_until_pass(job, dit, llm, kw, n, duration_s, seed, save_dir, check, before_next=None, stop_on_pass=True):
     """Sans GPU (D21) : les n candidates une par une, chacune contrôlée (check) dès qu'elle est prête ; on s'arrête à
     la première qui passe les contrôles. Sur CPU, une candidate coûte ~20 min pour 1 min de musique (LM, diffusion
     et décodage proportionnels au nombre de candidates, mesuré) : la suivante ne sert que si la précédente échoue.
     Mêmes graines que generate() (candidate_seeds), une par appel. Si un appel échoue alors qu'une candidate est déjà
     prête, on la garde (comme generate_candidates). Renvoie (audios, reports) ; meta.batches cumule les appels
     (detail, seeds, calls) avec sequential = True ; timings generation_musique et controles = sommes des passages.
-    before_next : appelé avant chaque candidate après la première (libérer de la mémoire)."""
+    before_next : appelé avant chaque candidate après la première (libérer de la mémoire).
+    stop_on_pass=False (banc d'essai, params.all_candidates) : les n candidates sont faites quoi qu'il arrive."""
     meta, timings = job.result["meta"], job.result["timings"]
     seeds = acestep_env.candidate_seeds(n, seed)
     audios, reports, details, spent = [], [], [], {"generation_musique": 0.0, "controles": 0.0}
@@ -232,7 +237,7 @@ def generate_until_pass(job, dit, llm, kw, n, duration_s, seed, save_dir, check,
                     audios.append(a)
             finally:
                 spent["controles"] += job.stop("controles")
-            if any(r["verdict"]["pass"] for r in reports):
+            if stop_on_pass and any(r["verdict"]["pass"] for r in reports):
                 break
     finally:
         meta["batches"] = {**(meta.get("batches") or {}), "n": n, "calls": len(details), "planned_calls": n,

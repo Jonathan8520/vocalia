@@ -106,6 +106,25 @@ def _is_hebrew(w):
     return bool(tn.HE_LETTER.match(w))
 
 
+def _script(c):
+    if tn.HE_LETTER.match(c):
+        return "he"
+    return "latin" if unicodedata.name(c, "").startswith("LATIN") else "other"
+
+
+def stray_words(lines):
+    """Mots écrits dans une écriture inattendue : lettres ni latines ni hébraïques (arabe, coréen, thaï, cyrillique...),
+    ou mot qui mélange lettres hébraïques et latines (« סמingly »). Accident de génération vu sur Gemma 4 en hébreu
+    (2026-12-06, 4 textes sur 6) : ACE-Step ne saurait pas le chanter et la traduction l'« embellit »."""
+    out = []
+    for l in lines:
+        for w in _words(l):
+            scripts = {_script(c) for c in w}
+            if "other" in scripts or scripts >= {"he", "latin"}:
+                out.append(w)
+    return list(dict.fromkeys(out))
+
+
 def he_syllables(w):
     """Hébreu sans voyelles : ו et י hors initiale = voyelles (וו, יי = consonnes), ה et א finales = voyelles ;
     syllabes = consonnes porteuses, moins 1 si le mot finit par une consonne (syllabe fermée).
@@ -232,6 +251,7 @@ def analyze(lyrics, language="fr", phrases=None, mix="", declared=()):
         # Vers avec un crochet qui n'est pas une balise (« [Around a flickering… ») : description ou strophe entre
         # crochets, qu'ACE-Step lirait de travers.
         "bracket_lines": sum(1 for l in lines if "[" in l or "]" in l),
+        "stray_words": stray_words(lines)[:8],
     }
     if language in EN_LINE_LANGS and mix != "en":
         res["english_lines"] = sum(1 for l in lines if _english_line(l))
@@ -277,6 +297,8 @@ def verdict(m, duration="standard", language="fr"):
         problems.append(f"{m['english_lines']} vers en anglais")
     if m.get("bracket_lines", 0):
         problems.append("crochets dans les vers")
+    if m.get("stray_words"):
+        problems.append("mots dans une écriture inattendue : " + ", ".join(m["stray_words"][:3]))
     if language != "he" and m.get("non_latin_share", 0) > 0:
         problems.append("expression à écrire en lettres latines")
     mix = m.get("mix")

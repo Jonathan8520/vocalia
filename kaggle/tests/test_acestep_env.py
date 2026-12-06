@@ -107,6 +107,38 @@ class ReleaseTests(unittest.TestCase):
         self.assertIsNone(ref())
 
 
+@needs_torch
+class QuantizeLmTests(unittest.TestCase):
+    """acestep_env.quantize_lm : LM en int8 dynamique sur CPU (banc d'essai lm_quant)."""
+
+    def setUp(self):
+        mock.patch.object(ae, "log").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def model(self):
+        torch.manual_seed(0)
+        return nn.Sequential(nn.Linear(16, 32), nn.SiLU(), nn.Linear(32, 8)).eval()
+
+    def test_couches_quantifiees_resultat_proche(self):
+        m = self.model()
+        x = torch.randn(2, 16)
+        with torch.inference_mode():
+            ref = m(x)
+        llm = types.SimpleNamespace(llm=m, device="cpu")
+        out = ae.quantize_lm(llm)
+        self.assertEqual(out["linears"], 2)
+        self.assertFalse(any(isinstance(x, nn.Linear) for x in m.modules()))
+        with torch.inference_mode():
+            got = llm.llm(x)
+        self.assertLess(float((got - ref).abs().max()), 0.05)
+
+    def test_rien_hors_cpu_ou_sans_lm(self):
+        m = self.model()
+        self.assertIsNone(ae.quantize_lm(types.SimpleNamespace(llm=m, device="cuda:1")))
+        self.assertTrue(any(isinstance(x, nn.Linear) for x in m.modules()))
+        self.assertIsNone(ae.quantize_lm(types.SimpleNamespace(llm=None, device="cpu")))
+
+
 class GuardFormulaTests(unittest.TestCase):
     """Même formule que MemoryUtilsMixin._vram_guard_reduce_batch d'ACE-Step (vérifiée contre la vraie méthode)."""
 
@@ -653,7 +685,7 @@ class SongRunTests(unittest.TestCase):
             self.result["timings"][name] = 0.0
             return 0.0
 
-    def run_standard(self, gpu=None, peaks=None, gpus=2, fails=(), plan=None):
+    def run_standard(self, gpu=None, peaks=None, gpus=2, fails=(), plan=None, extra=None):
         """Chanson standard, 2 candidates, graine 42 ; gpu : FakeCuda du GPU du DiT (sinon pas de CUDA) ; gpus : nombre
         de GPU vus par song (0 : session Kaggle sans GPU) ; fails : graines dont la candidate échoue aux contrôles ;
         plan : comportement de chaque appel d'ACE-Step (FakeAceStep)."""
@@ -685,7 +717,7 @@ class SongRunTests(unittest.TestCase):
 
         job = self.Job({"type": "song", "lyrics": "[Verse]\nUne chanson pour toi\n[Chorus]\nLa la la",
                         "style": "variete", "voice": "femme", "duration": "standard", "candidates": 2, "seed": 42,
-                        "keep_candidates": True})
+                        "keep_candidates": True, **(extra or {})})
         dit_gpu = (lambda h: (gpu, 0)) if gpu is not None else REAL_DIT_GPU
         self.load = mock.Mock(return_value=(dit, "llm"))
         self.transcriber = mock.Mock(return_value=types.SimpleNamespace(source="t"))
@@ -774,6 +806,24 @@ class SongRunTests(unittest.TestCase):
         self.assertEqual(b["calls"], 2)
         self.assertIn("stopped", b)
         self.assertEqual(([r["seed"] for r in job.result["qa"]["candidates"]], files), ([42], ["chanson.mp3"]))
+
+    def test_sans_gpu_toutes_les_candidates_pour_le_banc(self):
+        # all_candidates (banc d'essai) : la seconde est faite même si la première passe les contrôles.
+        job, fake, files = self.run_standard(gpus=0, peaks={}, extra={"all_candidates": True})
+        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual(len(job.result["qa"]["candidates"]), 2)
+        self.assertEqual(sorted(files), ["candidat_0.mp3", "chanson.mp3"])
+
+    def test_options_du_banc_lm(self):
+        # thinking=False : pas de codes audio du LM ; lm_quant=int8 : LM quantifié, sur CPU seulement.
+        with mock.patch.object(ae, "quantize_lm", return_value={"linears": 3}) as q:
+            job, fake, _ = self.run_standard(gpus=0, peaks={}, extra={"thinking": False, "lm_quant": "int8"})
+            self.assertEqual(job.result["meta"]["cpu"]["lm_quant"], {"linears": 3})
+            self.assertEqual(q.call_count, 1)
+            self.assertTrue(all(c["params"].kw["thinking"] is False for c in fake.calls))
+            job, fake, _ = self.run_standard(gpus=2, peaks={"cuda:0": 13.6}, extra={"lm_quant": "int8"})
+            self.assertEqual(q.call_count, 1)  # GPU : rien
+            self.assertTrue(all(c["params"].kw["thinking"] is True for c in fake.calls))
 
     def test_sans_gpu_aucune_candidate(self):
         with self.assertRaises(ae.GenerationFailed):

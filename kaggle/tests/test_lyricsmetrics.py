@@ -138,7 +138,7 @@ class FrenchNonRegression(unittest.TestCase):
             "lines": 34, "words": 241, "syllables_mean": 9.3, "syllables_sd": 0.8, "lines_over_12": 0,
             "rhyme_rate": 0.68, "has_chorus": True, "chorus_consistent": True, "chorus_count": 3,
             "french_stopword_ratio": 0.44, "distinct_word_ratio": 0.51, "phrases_found": [True],
-        "bracket_lines": 0, "english_lines": 0})
+        "bracket_lines": 0, "stray_words": [], "english_lines": 0})
         self.assertEqual(lm.verdict(m, "standard", "fr"), {"pass": True, "problems": []})
 
     def test_short_song_missing_phrase(self):
@@ -194,6 +194,21 @@ class Hebrew(unittest.TestCase):
         self.assertEqual(lm.analyze(lyr.replace(ok, long_), "he")["lines_over_12"], 12)
         self.assertEqual(lm.analyze("[Verse]\n" + "un deux trois quatre cinq six sept huit neuf dix onze douze treize", "fr")
                          ["lines_over_12"], 1)  # français : seuil inchangé
+
+    def test_ecriture_inattendue(self):
+        # Accidents vus sur Gemma 4 (2026-12-06) : arabe, coréen et thaï collés dans l'hébreu, fragment latin dans un mot.
+        for bad in ("את מטפלת בה بكل אהבה", "רץ들이 אליך עם שמחה", "עם รถ של כבאי אדום", "בין סמingly של ירושלים",
+                    "בין סמTOות של ירושלים"):
+            lyr = HE_SONG.replace("[Chorus]", "[Chorus]\n" + bad, 1)
+            m = lm.analyze(lyr, "he")
+            self.assertTrue(m["stray_words"], bad)
+            self.assertTrue(any(p.startswith("mots dans une écriture inattendue")
+                                for p in lm.verdict(m, "standard", "he")["problems"]), bad)
+        # Rien à signaler : hébreu seul, nom en lettres latines, français accentué, niqqud, ligatures.
+        self.assertEqual(lm.analyze(HE_SONG, "he")["stray_words"], [])
+        self.assertEqual(lm.analyze(HE_SONG.replace("[Chorus]", "[Chorus]\nעם Biscuit בדרך", 1), "he")["stray_words"], [])
+        self.assertEqual(lm.analyze(FR_STANDARD + "\nŒuvre, cœur, déjà, Straße, señora", "fr")["stray_words"], [])
+        self.assertEqual(lm.analyze("[Verse]\nגַּם זוּ לְטוֹבָה", "he")["stray_words"], [])
 
     def test_hebrew_syllables(self):
         for word, n in (("שלום", 2), ("אמא", 2), ("לטובה", 3), ("גם", 1), ("אהבה", 3), ("ירושלים", 4)):
