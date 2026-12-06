@@ -3,7 +3,7 @@ import { api, ApiError, login, session, upload } from './api.js';
 import { STYLES, VISUALS, clipSeconds, clock, cover, dateFr, esc, icon, iso, labelOf, lyricsHtml, minutes, morph, shortEta, smoothDetails, toast } from './ui.js';
 import { LANGUAGES, MAX_MIX_IDEAS, MIX_LANGUAGES, cleanLang, deLang, ideasFor, inferMix, langName, langSummary, mainDir, mixExpressionCount, phraseKey } from './langues.js';
 import { cleanTiming, syncLyrics } from './synchro.js';
-import { KEYS_FIRST, activeQueue, cap, cleanImportTitle, clipStage, clipsLeft, importLanguage, karaokeNote, karaokeOf, keyLabel, keysGridHtml, keysOf, lyricsHeader, quotaTooLow, readyAtOf, readyFr, stageBars, stagesHtml, startsFr } from './clip.js';
+import { KEYS_FIRST, activeQueue, cap, cleanImportTitle, clipStage, clipsLeft, reserveText, importLanguage, karaokeNote, karaokeOf, keyLabel, keysGridHtml, keysOf, lyricsHeader, quotaTooLow, readyAtOf, readyFr, stageBars, stagesHtml, startsFr } from './clip.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#vue');
@@ -1413,18 +1413,13 @@ function viewHelp(_, fromPoll = false) {
   let quota = '';
   if (q && q.totalHours) {
     const left = Math.max(0, q.totalHours - q.usedHours);
-    const songs = Math.floor((left * 3600) / (est['song:standard'] || 840));
     // Comme le Worker : un clip ne part que s'il reste assez pour lui et pour les chansons de la semaine.
     const clips = clipsLeft(left * 3600, clipSeconds(est, 180));
     const reset = q.refreshAt ? new Date(q.refreshAt).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) : 'samedi';
     const when = startsFr(state.quotaResetAt, Date.now());
     quota = `<div class="card"><h2>Ta réserve de la semaine</h2>
       <div class="meter" aria-hidden="true"><span style="width:${Math.min(100, (100 * left) / q.totalHours)}%"></span></div>
-      <p style="margin-top:12px">${state.clipsReady === false
-        ? `Il te reste de quoi faire environ <b>${songs} chanson${songs > 1 ? 's' : ''}</b>. La réserve se remplit à nouveau ${esc(reset)}.`
-        : clips
-        ? `Il te reste de quoi faire environ <b>${songs} chansons</b> ou <b>${clips} clip${clips > 1 ? 's' : ''}</b> de 3 minutes. La réserve se remplit à nouveau ${esc(reset)}.`
-        : `Il te reste de quoi faire environ <b>${songs} chanson${songs > 1 ? 's' : ''}</b>. Pour un clip, la réserve est trop juste cette semaine&nbsp;: un clip demandé maintenant partira tout seul ${esc(when || reset)}.`}</p></div>`;
+      <p style="margin-top:12px">${reserveText({ leftS: left * 3600, est, songCpu: state.songCpu, clipsReady: state.clipsReady, clips, reset, when })}</p></div>`;
   }
   // Les questions ouvertes restent ouvertes quand la page se met à jour toute seule.
   const opened = [...view.querySelectorAll('.faq details')].map((el) => el.open && !el.classList.contains('is-closing'));
@@ -1433,7 +1428,7 @@ function viewHelp(_, fromPoll = false) {
     <div class="stack">
       ${quota}
       <div class="faq">
-        <details open><summary>Créer une chanson</summary><p>Va dans «&nbsp;Créer&nbsp;», raconte en quelques mots pour qui et pour quelle occasion, choisis un style et une voix si tu veux. Vocalia écrit des paroles, tu les relis, tu peux les changer, puis la musique se crée. Une chanson prend ${minutes(est['song:standard'] || 840)}.</p></details>
+        <details open><summary>Créer une chanson</summary><p>Va dans «&nbsp;Créer&nbsp;», raconte en quelques mots pour qui et pour quelle occasion, choisis un style et une voix si tu veux. Vocalia écrit des paroles, tu les relis, tu peux les changer, puis la musique se crée. Une chanson prend ${minutes(songEstimate('standard'))}.</p></details>
         <details><summary>Créer un clip vidéo</summary><p>Depuis une chanson terminée, appuie sur «&nbsp;Créer le clip vidéo&nbsp;». Choisis le style des images et le format (vertical pour WhatsApp). Un clip demande beaucoup de calcul&nbsp;: compte ${minutes(clipSeconds(est, 180))} pour une chanson de 3 minutes.</p></details>
         <details><summary>Suivre un clip en cours</summary>
           <p>Un clip se fait en trois étapes&nbsp;: les images, l'animation, puis le montage. La page du clip te dit où il en est (par exemple «&nbsp;Plan 12 sur 31&nbsp;») et à quelle heure il sera prêt.</p>
