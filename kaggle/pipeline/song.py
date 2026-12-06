@@ -52,9 +52,12 @@ def run(job):
     job.result["meta"]["weights_source"] = src
     job.stop("poids")
     job.start("chargement_modeles")
-    dit, llm = acestep_env.load()
+    device = "cuda" if _gpus() else "cpu"
+    if device == "cpu":
+        job.result["meta"]["cpu"] = cpu_setup()
+    dit, llm = acestep_env.load(device=device)
     job.stop("chargement_modeles")
-    log(gpu_report())
+    log(gpu_report() if device == "cuda" else f"Sans GPU : DiT, LM et Whisper sur CPU ({job.result['meta']['cpu']})")
 
     from acestep.inference import create_sample
 
@@ -106,7 +109,7 @@ def run(job):
     job.result["meta"]["vram_pic_go"] = acestep_env.merge_peak_go(peak_vram_gb(), dit)
 
     job.start("controles")
-    tr = Transcriber(device="cuda:1" if _gpus() > 1 else "cuda:0")
+    tr = Transcriber(device=("cuda:1" if _gpus() > 1 else "cuda:0") if device == "cuda" else "cpu")
     job.result["meta"]["whisper_source"] = tr.source
     reports = []
     for a in audios:
@@ -191,6 +194,16 @@ def sync_lyrics(tr, path, lyrics, language="fr", sung=None):
     det["seconds"] = round(time.time() - t0, 1)
     log("Paroles synchronisées :", "oui" if timing else "non", det)
     return timing, det
+
+
+def cpu_setup(threads=None):
+    """Session Kaggle sans GPU : calcul en float32 (le bfloat16 est émulé sur ce CPU, ~400 fois plus lent, mesuré) sur
+    tous les processeurs (torch n'en prend par défaut que le nombre de cœurs physiques). Renvoie ce qui est utilisé."""
+    import torch
+    before = torch.get_num_threads()
+    n = int(threads or os.environ.get("VOCALIA_CPU_THREADS") or os.cpu_count() or before)
+    torch.set_num_threads(n)
+    return {"threads": torch.get_num_threads(), "threads_default": before, "nproc": os.cpu_count()}
 
 
 def _gpus():

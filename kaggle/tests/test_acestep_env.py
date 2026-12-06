@@ -603,8 +603,9 @@ class SongRunTests(unittest.TestCase):
         def stop(self, name):
             self.result["timings"][name] = 0.0
 
-    def run_standard(self, gpu=None, peaks=None):
-        """Chanson standard, 2 candidates, graine 42 ; gpu : FakeCuda du GPU du DiT (sinon pas de CUDA)."""
+    def run_standard(self, gpu=None, peaks=None, gpus=2):
+        """Chanson standard, 2 candidates, graine 42 ; gpu : FakeCuda du GPU du DiT (sinon pas de CUDA) ; gpus : nombre
+        de GPU vus par song (0 : session Kaggle sans GPU)."""
         import tempfile
         fake = FakeAceStep(langs={1: "he"}, gpu=gpu)  # chaque appel a sa phase 1 : la langue devinée peut différer
         inference = types.ModuleType("acestep.inference")
@@ -627,14 +628,16 @@ class SongRunTests(unittest.TestCase):
                         "style": "variete", "voice": "femme", "duration": "standard", "candidates": 2, "seed": 42,
                         "keep_candidates": True})
         dit_gpu = (lambda h: (gpu, 0)) if gpu is not None else REAL_DIT_GPU
+        self.load = mock.Mock(return_value=(dit, "llm"))
+        self.transcriber = mock.Mock(return_value=types.SimpleNamespace(source="t"))
         with tempfile.TemporaryDirectory() as work, mock.patch.dict(sys.modules, pkgs), \
                 mock.patch.multiple(song, WORK=work, TMP=work, log=mock.DEFAULT, gpu_report=mock.DEFAULT,
                                     peak_vram_gb=mock.Mock(return_value=peaks or {"cuda:0": 13.6}), full_report=report,
-                                    encode_mp3=mp3,
-                                    Transcriber=mock.Mock(return_value=types.SimpleNamespace(source="t")),
-                                    sync_lyrics=mock.Mock(return_value=(None, {"seconds": 0.0})), _gpus=lambda: 2), \
+                                    encode_mp3=mp3, Transcriber=self.transcriber,
+                                    cpu_setup=mock.Mock(return_value={"threads": 4, "threads_default": 2, "nproc": 4}),
+                                    sync_lyrics=mock.Mock(return_value=(None, {"seconds": 0.0})), _gpus=lambda: gpus), \
                 mock.patch.multiple(ae, install=mock.DEFAULT, checkpoints=mock.Mock(return_value=("ck", "cache")),
-                                    load=mock.Mock(return_value=(dit, "llm")), log=mock.DEFAULT, _dit_gpu=dit_gpu):
+                                    load=self.load, log=mock.DEFAULT, _dit_gpu=dit_gpu):
             song.run(job)
             files = sorted(os.listdir(work))
         return job, fake, files
@@ -655,6 +658,31 @@ class SongRunTests(unittest.TestCase):
         self.assertEqual(job.result["outputs"]["audio"], "chanson.mp3")
         self.assertIn("generation_musique", job.result["timings"])
         self.assertEqual(files, ["candidat_0.mp3", "chanson.mp3"])
+
+    def test_appareils_avec_deux_gpu(self):
+        job, _, _ = self.run_standard()
+        self.load.assert_called_once_with(device="cuda")
+        self.transcriber.assert_called_once_with(device="cuda:1")
+        self.assertNotIn("cpu", job.result["meta"])
+
+    def test_session_sans_gpu(self):
+        # Session Kaggle CPU (D21) : DiT, LM et Whisper sur CPU ; même chanson, mêmes candidates, même contrat.
+        job, fake, files = self.run_standard(gpus=0, peaks={})
+        self.load.assert_called_once_with(device="cpu")
+        self.transcriber.assert_called_once_with(device="cpu")
+        meta = job.result["meta"]
+        self.assertEqual(meta["cpu"], {"threads": 4, "threads_default": 2, "nproc": 4})
+        self.assertEqual((meta["batches"]["n"], meta["batches"]["calls"]), (2, 2))
+        self.assertEqual(files, ["candidat_0.mp3", "chanson.mp3"])
+        self.assertEqual(job.result["qa"]["chosen"], 1)
+
+    @unittest.skipIf(torch is None, "torch absent")
+    def test_cpu_setup_tous_les_processeurs(self):
+        before = torch.get_num_threads()
+        self.addCleanup(torch.set_num_threads, before)
+        with mock.patch.dict(os.environ, {"VOCALIA_CPU_THREADS": "3"}):
+            self.assertEqual(song.cpu_setup(), {"threads": 3, "threads_default": before, "nproc": os.cpu_count()})
+        self.assertEqual(song.cpu_setup(threads=2)["threads"], 2)
 
     def test_standard_song_vram_peak(self):
         # Pic remis à zéro à chaque appel : common.peak_vram_gb ne voit plus que la fin du dernier appel (11,81 Gio =

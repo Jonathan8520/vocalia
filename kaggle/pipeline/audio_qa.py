@@ -80,8 +80,8 @@ def encode_mp3(src, dst, bitrate="192k"):
 
 
 class Transcriber:
-    """Whisper large-v3-turbo en float16 sur un GPU donné (chargé une fois par job : contrôles, mots horodatés des
-    paroles synchronisées, banc d'essai)."""
+    """Whisper large-v3-turbo en float16 sur un GPU donné, ou en float32 sur CPU (chargé une fois par job : contrôles,
+    mots horodatés des paroles synchronisées, banc d'essai)."""
 
     def __init__(self, device="cuda:1", model_dir=None):
         import torch
@@ -89,7 +89,9 @@ class Transcriber:
         path = model_dir or whisper_source()
         self.source = "huggingface" if path == WHISPER_ID else "cache"
         log("Whisper :", path)
-        self.pipe = pipeline("automatic-speech-recognition", model=path, torch_dtype=torch.float16, device=device)
+        # float16 sur GPU ; float32 sur CPU (float16 n'y est pas accéléré, et certaines opérations y manquent).
+        dtype = torch.float32 if str(device).startswith("cpu") else torch.float16
+        self.pipe = pipeline("automatic-speech-recognition", model=path, torch_dtype=dtype, device=device)
 
     def __call__(self, path, language="french"):
         """Transcrit le fichier. language : code ('he'), nom Whisper ('hebrew') ou None (détection par Whisper,
