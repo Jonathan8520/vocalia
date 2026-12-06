@@ -127,22 +127,38 @@ export function stagesHtml(st, started = true) {
 }
 
 // ---------- images clés (phase 1) ----------
+// Les images viennent de la liste envoyée par le Worker (aperçus des images dessinées), jamais du nombre de plans :
+// à l'échéance ou après une erreur, il peut y en avoir moins que de plans. Grille, textes et visionneuse comptent
+// donc les images reçues (« Image 2 sur 28 »), sans rien promettre de plus.
 export const KEYS_FIRST = 6; // les suivantes sur demande (données mobiles)
 
+export function keysOf(c) {
+  return c && c.media && Array.isArray(c.media.keys) ? c.media.keys.filter((u) => typeof u === 'string' && u) : [];
+}
+
+// Texte d'une image clé (grille et visionneuse) : sa place parmi les images reçues.
+export function keyLabel(i, n) {
+  return `Image ${i + 1} sur ${n} de ton clip`;
+}
+
 export function keysGridHtml(c, { all = false } = {}) {
-  const keys = (c && c.media && Array.isArray(c.media.keys)) ? c.media.keys : [];
+  const keys = keysOf(c);
   if (!keys.length) return '';
   const tall = c.request && c.request.format === '9:16';
   const [w, h] = tall ? [720, 1248] : [1248, 720];
   const shown = all ? keys : keys.slice(0, KEYS_FIRST);
   const rest = keys.length - shown.length;
   const more = rest > 0 ? `<button type="button" class="btn btn-soft btn-sm more-keys" data-act="more-keys">${rest === 1 ? 'Voir la dernière image' : `Voir les ${rest} autres images`}</button>` : '';
-  return `<div class="key-grid${tall ? ' tall' : ''}">${shown.map((u, i) => `<button type="button" class="key" data-key="${i}"><img src="${esc(u)}" alt="Image ${i + 1} sur ${keys.length} de ton clip" width="${w}" height="${h}" loading="lazy" decoding="async"></button>`).join('')}</div>${more}`;
+  return `<div class="key-grid${tall ? ' tall' : ''}">${shown.map((u, i) => `<button type="button" class="key" data-key="${i}"><img src="${esc(u)}" alt="${esc(keyLabel(i, keys.length))}" width="${w}" height="${h}" loading="lazy" decoding="async"></button>`).join('')}</div>${more}`;
 }
 
 // ---------- karaoké ----------
-// Raisons pour lesquelles le clip n'a volontairement pas de sous-titres (aucune parole connue) : pas de message.
+// Raisons (meta.karaoke.reason, timeline.karaoke_decision de kaggle/pipeline/timeline.py) pour lesquelles le clip
+// n'a volontairement pas de paroles à l'écran (aucune parole connue) : pas de message. Toutes les autres
+// (alignement_impossible, couverture_faible, boucle_whisper, glyphes_manquants, libass_absent…) : paroles connues
+// mais pas placées au bon moment, message doux. Jamais le code lui-même à l'écran.
 const NO_LYRICS = ['desactive', 'import_sans_paroles', 'pas_de_paroles'];
+export const KARAOKE_MISSED = 'Les paroles n\'ont pas pu être placées au bon moment, ton clip est sans paroles à l\'écran.';
 
 // 'both' : karaoké incrusté, deux versions à télécharger ; 'missed' : paroles connues mais pas placées au bon
 // moment (message doux) ; '' : rien de particulier.
@@ -153,8 +169,13 @@ export function karaokeOf(c) {
   return NO_LYRICS.includes(k.reason) ? '' : 'missed';
 }
 
+// Message affiché sous le clip ('' si rien à dire).
+export function karaokeNote(c) {
+  return karaokeOf(c) === 'missed' ? KARAOKE_MISSED : '';
+}
+
 // ---------- import ----------
-// Titre tiré du nom de fichier, comme cleanImportTitle du Worker (même résultat, voir le test) : sans extension,
+// Titre tiré du nom de fichier, comme cleanImportTitle du Worker (mêmes cas : worker/test/titres_import.json) : sans extension,
 // numéro de piste, « Artiste - », tirets bas ni mention de plateforme (« (Official Video) »).
 export function cleanImportTitle(fileName) {
   let s = String(fileName || '').replace(/\.[a-z0-9]{2,4}$/i, '').trim();
@@ -164,7 +185,8 @@ export function cleanImportTitle(fileName) {
   s = s.replace(/\s*[([](?:official|officiel|officielle|clip|lyrics?|paroles|audio|vid[eé]o|hd|hq|4k|remaster(?:ed)?)[^)\]]*[)\]]\s*$/i, '');
   const parts = s.split(/\s+[-–—]\s+/);
   if (parts.length > 1 && parts.slice(1).join('').trim()) s = parts.slice(1).join(' - ');
-  return s.replace(/^[\s\-–—.]+|[\s\-–—.]+$/g, '').replace(/\u0000/g, '').trim().slice(0, 80);
+  // Jamais une moitié d'emoji à la coupure : elle ferait échouer l'envoi du titre.
+  return s.replace(/^[\s\-–—.]+|[\s\-–—.]+$/g, '').replace(/\u0000/g, '').trim().slice(0, 80).replace(/[\uD800-\uDBFF]$/, '');
 }
 
 // Langue chantée d'un import : elle ne compte qu'avec des paroles données par elle (sans paroles, Vocalia
