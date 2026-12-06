@@ -174,7 +174,7 @@ Chaque cache est la sortie d'un notebook sans GPU, montée ensuite en entrée (`
   - M7 site déployé : toutes les pages de la section 1, application installable.
 - **Jalons commencés** :
   - M2 : le banc Ministral est fait et Ministral écrit les paroles en production ; les bancs de comparaison (LM d'ACE-Step, Qwen3 pour l'hébreu) attendent une T4.
-  - M4 : le pipeline de clip est écrit et testé sur CPU ; le premier clip de 30 s attend une T4.
+  - M4 : le pipeline de clip est écrit et testé sur CPU (396 tests ; trois revues adversariales, défauts corrigés jusqu'au commit c1709b5) ; le premier clip de 30 s attend une T4 depuis 06:04 UTC (version fc10ba3 : sans les correctifs 2a5d0d6, f8c8049 et c1709b5, qui portent sur les cas rares : redémarrage d'un serveur, rythme mesuré, échéance, reprise, suite).
   - M8 : historique git vérifié, README mis à jour.
 - **Prononciation du ח** : le banc `pron_bench` a tranché pour la graphie chantée « kh » (D18) ; « r », la valeur provisoire, était la pire. Écoute de Jonathan facultative.
 - **Mesures clés** :
