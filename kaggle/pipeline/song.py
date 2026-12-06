@@ -57,7 +57,11 @@ def run(job):
     device = "cuda" if _gpus() else "cpu"
     if device == "cpu":
         job.result["meta"]["cpu"] = cpu_setup()
-    dit, llm = acestep_env.load(device=device)
+    lm = "acestep-5Hz-lm-1.7B"
+    if p.get("lm_model"):  # banc d'essai seulement (le Worker ne l'envoie pas) : autre LM d'ACE-Step
+        lm = acestep_env.extra_lm(p["lm_model"])
+        job.result["meta"]["lm_model"] = lm
+    dit, llm = acestep_env.load(lm=lm, device=device)
     if device == "cpu" and p.get("lm_quant") == "int8":  # banc d'essai seulement (le Worker ne l'envoie pas)
         job.result["meta"]["cpu"]["lm_quant"] = acestep_env.quantize_lm(llm)
     job.stop("chargement_modeles")

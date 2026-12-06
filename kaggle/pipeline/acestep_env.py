@@ -51,6 +51,36 @@ def checkpoints():
     return ck, "huggingface"
 
 
+# Autres LM d'ACE-Step, pour les bancs seulement (option lm_model ; le Worker ne l'envoie pas) : dépôt Hugging Face,
+# révision épinglée, empreintes vérifiées après téléchargement. 0.6B : MIT, libre d'accès, 1,33 Go (bfloat16), vérifié
+# le 2026-12-06 (API Hugging Face ; ACE-Step/acestep-5Hz-lm-0.6B redirige vers ACE-Music).
+EXTRA_LMS = {
+    "acestep-5Hz-lm-0.6B": ("ACE-Music/acestep-5Hz-lm-0.6B", "148d8ea0225bdab342ee1ae3a354275ccd60ca80",
+                            {"model.safetensors": "5d92a60806e2e88c04de58ddc6dde93f2bc8f1336162b3ad5853886c9bcc6b82"}),
+}
+
+
+def extra_lm(name, ck=None):
+    """Télécharge dans CODE_DIR/checkpoints/<name> un LM de EXTRA_LMS (révision épinglée, empreintes vérifiées) et
+    renvoie son nom pour load(lm=...). Refuse tout autre nom."""
+    import hashlib
+    if name not in EXTRA_LMS:
+        raise ValueError(f"LM inconnu : {name!r}")
+    repo, rev, sums = EXTRA_LMS[name]
+    dst = os.path.join(ck or os.path.join(CODE_DIR, "checkpoints"), name)
+    from huggingface_hub import snapshot_download
+    log(f"LM {name} depuis Hugging Face ({repo}@{rev[:8]})")
+    snapshot_download(repo, local_dir=dst, revision=rev)
+    for f, want in sums.items():
+        h = hashlib.sha256()
+        with open(os.path.join(dst, f), "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+        if h.hexdigest() != want:
+            raise RuntimeError(f"Empreinte inattendue pour {name}/{f}")
+    return name
+
+
 def pre_ampere():
     """Carte d'avant Ampere (T4 : capacité 7.5) : pas de bfloat16 natif."""
     import torch

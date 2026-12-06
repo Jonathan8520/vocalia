@@ -762,7 +762,7 @@ class SongRunTests(unittest.TestCase):
     def test_appareils_avec_deux_gpu(self):
         job, _, _ = self.run_standard()
         self.release.assert_not_called()  # sur GPU, Whisper a son propre GPU : ACE-Step reste chargé
-        self.load.assert_called_once_with(device="cuda")
+        self.load.assert_called_once_with(lm="acestep-5Hz-lm-1.7B", device="cuda")
         self.transcriber.assert_called_once_with(device="cuda:1")
         self.assertNotIn("cpu", job.result["meta"])
 
@@ -770,7 +770,7 @@ class SongRunTests(unittest.TestCase):
         # Session Kaggle CPU (D21) : DiT, LM et Whisper sur CPU, même contrat ; une candidate coûte ~20 min sur CPU :
         # la première passe les contrôles, on s'arrête là (pas de seconde candidate).
         job, fake, files = self.run_standard(gpus=0, peaks={})
-        self.load.assert_called_once_with(device="cpu")
+        self.load.assert_called_once_with(lm="acestep-5Hz-lm-1.7B", device="cpu")
         self.transcriber.assert_called_once_with(device="cpu")
         meta = job.result["meta"]
         self.assertEqual(meta["cpu"], {"threads": 4, "threads_default": 2, "nproc": 4, "ram_pic_gio_musique": 1.5,
@@ -851,6 +851,41 @@ class SongRunTests(unittest.TestCase):
             job, fake, _ = self.run_standard(gpus=2, peaks={"cuda:0": 13.6}, extra={"lm_quant": "int8"})
             self.assertEqual(q.call_count, 1)  # GPU : rien
             self.assertTrue(all(c["params"].kw["thinking"] is True for c in fake.calls))
+
+    def test_autre_lm_pour_le_banc(self):
+        # lm_model (banc d'essai) : LM téléchargé à une révision épinglée, puis chargé à la place du 1.7B.
+        with mock.patch.object(ae, "extra_lm", side_effect=lambda n: n) as x:
+            job, _, _ = self.run_standard(gpus=0, peaks={}, extra={"lm_model": "acestep-5Hz-lm-0.6B"})
+            self.assertEqual(x.call_args.args, ("acestep-5Hz-lm-0.6B",))
+            self.assertEqual(self.load.call_args.kwargs["lm"], "acestep-5Hz-lm-0.6B")
+            self.assertEqual(job.result["meta"]["lm_model"], "acestep-5Hz-lm-0.6B")
+            job, _, _ = self.run_standard(gpus=0, peaks={})
+            self.assertEqual(x.call_count, 1)  # production : rien de téléchargé, LM 1.7B
+            self.assertEqual(self.load.call_args.kwargs["lm"], "acestep-5Hz-lm-1.7B")
+            self.assertNotIn("lm_model", job.result["meta"])
+
+    def test_extra_lm_revision_et_empreinte(self):
+        import hashlib
+        import tempfile
+        with self.assertRaises(ValueError):
+            ae.extra_lm("../evil")
+        name = "acestep-5Hz-lm-0.6B"
+        repo, rev, sums = ae.EXTRA_LMS[name]
+        hub = types.ModuleType("huggingface_hub")
+        with tempfile.TemporaryDirectory() as ck:
+            def dl(r, local_dir, revision, content=b"poids"):
+                os.makedirs(local_dir, exist_ok=True)
+                with open(os.path.join(local_dir, "model.safetensors"), "wb") as f:
+                    f.write(content)
+            hub.snapshot_download = mock.Mock(side_effect=dl)
+            with mock.patch.dict(sys.modules, {"huggingface_hub": hub}), mock.patch.object(ae, "log"):
+                with self.assertRaises(RuntimeError):  # empreinte différente : refusé
+                    ae.extra_lm(name, ck)
+                self.assertEqual(hub.snapshot_download.call_args.args, (repo,))
+                self.assertEqual(hub.snapshot_download.call_args.kwargs["revision"], rev)
+                good = {"model.safetensors": hashlib.sha256(b"poids").hexdigest()}
+                with mock.patch.dict(ae.EXTRA_LMS, {name: (repo, rev, good)}):
+                    self.assertEqual(ae.extra_lm(name, ck), name)
 
     def test_sans_gpu_aucune_candidate(self):
         with self.assertRaises(ae.GenerationFailed):
