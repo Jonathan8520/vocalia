@@ -1,6 +1,7 @@
 """Job « video_bench » (jalon M3) : une image clé FLUX.2 klein puis 5 s animées par Wan 2.2 en 480p sur une T4,
 puis deux plans en parallèle (un par T4). Mesure les temps, les pics de VRAM et de RAM, et contrôle chaque vidéo."""
 import os
+import shutil
 import threading
 import time
 
@@ -59,7 +60,7 @@ def run(job):
                 job.stop(f"image_cle_{sh['key']}")
                 src = files["save"][0]
                 keys[sh["key"]] = os.path.join(out, f"key_{sh['key']}.png")
-                os.replace(src, keys[sh["key"]])
+                shutil.move(src, keys[sh["key"]])  # /tmp et /kaggle/working sont deux disques
             s0.free()
             m["keyframes"] = gpu.report()
 

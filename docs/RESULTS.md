@@ -10,6 +10,7 @@ Toutes les exécutions sont en mode batch (nouvelle version qui s'arrête à la 
 | 2026-12-06 | vocalia-dev-chanson (v1) | T4 x2 | 289 s (file d'attente : 3 h 43, de 20:43 à 00:26 UTC) | ~0,08 h | M1 : chanson de 60 s, 2 candidates, LM d'ACE-Step pour les paroles | **Échec** : latents entièrement NaN en float16 (voir ci-dessous) |
 | 2026-12-06 | vocalia-dev-paroles-ministral (v1) | T4 x2 | 357 s (file d'attente : ~4 h, de 20:43 à ~00:39 UTC) | ~0,1 h | M2 : banc de paroles Ministral 3 8B, 3 descriptions × 2 essais | OK : 4 sur 6 passent les contrôles au premier essai |
 | 2026-12-06 | vocalia-dev-chanson (v3) | T4 x2 | 1 717 s (démarrage immédiat à 00:47 UTC) | ~0,48 h | M1 : même chanson, DiT en float32, LM sur la seconde T4, cache des poids attaché | **OK** : première chanson générée (60 s, 2 candidates) ; chargement des modèles anormalement lent (25 min, voir ci-dessous) |
+| 2026-12-06 | vocalia-dev-video (v2) | T4 x2 | 372 s (v1 restée en file d'attente depuis 00:32, remplacée à 01:26 avant son démarrage) | ~0,1 h | M3 : banc FLUX.2 klein + Wan 2.2, copie locale des poids | **Échec** après la première image clé : déplacement de fichier entre `/tmp` et `/kaggle/working` (deux disques). Mesures utiles : installation de ComfyUI 51 s ; **copie des 9 fichiers de poids (44,9 Go) en 202 s, 222 Mo/s** ; démarrage des 2 serveurs 46 s ; image clé FLUX.2 klein (chargement compris) 70 s. Corrigé (`shutil.move`), relancé dès qu'une T4 se libère |
 
 ## M1 : premier essai de chanson sur T4 (2026-12-06)
 
