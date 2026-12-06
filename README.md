@@ -56,7 +56,25 @@ Prérequis : Node.js 20+, Python 3, un compte Cloudflare (gratuit, sans carte) e
    openssl rand -base64 32 | npx wrangler secret put SESSION_SECRET
    printf '%s' 'le mot de passe' | node scripts/hash-password.mjs | npx wrangler secret put SITE_PASSWORD_HASH
    ```
-3. **Notebooks de cache des poids** (une fois, sans GPU, quelques minutes chacun) : voir `kaggle/pipeline/cache.py` et `tools/kaggle_job.py`. Les noms de ces notebooks sont dans les variables `WEIGHTS_*` de `worker/wrangler.toml`.
+3. **Notebooks de cache des poids** (une fois, sans GPU, quelques minutes chacun) : chaque notebook télécharge des groupes de poids de `kaggle/pipeline/cache.py` et vérifie leurs empreintes ; les notebooks suivants les lisent dans sa sortie au lieu de tout retélécharger. Les noms sont ceux des variables `WEIGHTS_*` de `worker/wrangler.toml` :
+
+   | Notebook | Groupes | Pour |
+   |---|---|---|
+   | `vocalia-poids-chanson` | `acestep`, `whisper` | musique et contrôles |
+   | `vocalia-poids-paroles` | `ministral` | paroles sur GPU, storyboard du clip |
+   | `vocalia-poids-paroles-gguf` | `ministral_gguf` | paroles sur CPU |
+   | `vocalia-poids-paroles-gemma4` | `gemma4_gguf` | paroles entièrement en hébreu |
+   | `vocalia-poids-images` | `images` | images clés du clip |
+   | `vocalia-poids-video-haut`, `vocalia-poids-video-bas` | `video_high`, `video_low` | animation |
+   | `vocalia-poids-clip-outils` | `clip_outils` | Whisper, rythme, fluidité du clip |
+   | `vocalia-poids-chanson-lm06` (facultatif) | `acestep_lm06` | réglage `SONG_CPU_LM` |
+
+   Par exemple :
+   ```bash
+   echo '{"type":"warmup","id":"cache-chanson","groups":["acestep","whisper"]}' > cache.json
+   python3 tools/make_job.py cache.json job-cache/
+   VOCALIA_KAGGLE_TOKEN=… python3 tools/kaggle_job.py run job-cache --slug vocalia-poids-chanson --internet
+   ```
 4. **Déploiement** : `bash scripts/deploy.sh` (tests, Worker, proxy Pages, site). Le Worker indique au notebook Kaggle de télécharger le code du pipeline au commit déployé : pousse tes commits avant de déployer.
 5. **GitHub Pages** : Settings → Pages → Source = branche `gh-pages`, dossier `/`.
 

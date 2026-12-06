@@ -61,7 +61,7 @@ WEIGHTS_SONG_CPU_LM = "vocalia-poids-chanson-lm06"
 # (Kaggle a accepté 5 sessions CPU simultanées ; pas de quota d'heures CPU).
 # Clip en deux notebooks (CLIP_PHASES = "2") : phase 1 « images » (WEIGHTS_CLIP1), puis phase 2 « animation »
 # (WEIGHTS_CLIP2 + sortie de la phase 1). CLIP_PHASES = "1" : un seul notebook qui enchaîne tout (WEIGHTS_CLIP).
-# Une liste de phase vide retombe sur WEIGHTS_CLIP. vocalia-poids-clip-outils (Whisper, beat_this, RIFE) reste à créer.
+# Une liste de phase vide retombe sur WEIGHTS_CLIP. vocalia-poids-clip-outils : Whisper, beat_this, RIFE.
 CLIP_PHASES = "2"
 WEIGHTS_CLIP1 = "vocalia-poids-paroles,vocalia-poids-images,vocalia-poids-clip-outils"
 WEIGHTS_CLIP2 = "vocalia-poids-video-haut,vocalia-poids-video-bas,vocalia-poids-clip-outils"
