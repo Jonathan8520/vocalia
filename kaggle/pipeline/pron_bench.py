@@ -215,25 +215,32 @@ def window(line_words, word, nth=0, before=0.30, after=0.15, max_len=2.2):
 
 
 # ---------------------------------------------------------------- génération
-def _generate(dit, llm, lyrics, language, seeds, p, cap, out_dir, tag):
-    from acestep.inference import GenerationConfig, GenerationParams, generate_music
-    params = GenerationParams(caption=cap, lyrics=strip_niqqud(lyrics), vocal_language=language,
-                              duration=float(p.get("duration", 48)), bpm=int(p.get("bpm", 100)),
-                              keyscale=p.get("keyscale", "G major"), timesignature="4", inference_steps=8, shift=3.0,
-                              thinking=bool(p.get("thinking", True)), use_cot_caption=bool(p.get("cot_caption", False)))
-    cfg = GenerationConfig(batch_size=len(seeds), seeds=list(seeds), use_random_seed=False, audio_format="wav")
+def _generate(dit, llm, lyrics, language, seeds, p, cap, out_dir, tag, meta=None):
+    # Comme song.py : lots que la garde de VRAM d'ACE-Step laisse passer, sonde NaN remise à zéro à chaque génération,
+    # audio vérifié fini (acestep_env.generate_candidates) ; en cas d'échec, meta["nan_first"]. Générateur de torch semé
+    # à chaque appel (acestep_env.seed_torch) : bpm, tonalité, mesure et durée étant fournis, la phase 1 du LM est
+    # sautée, et une graine donne les mêmes tirages du LM d'une variante à l'autre, que le lot sûr k vaille 1 ou 2.
+    duration = float(p.get("duration", 48))
+    kw = dict(caption=cap, lyrics=strip_niqqud(lyrics), vocal_language=language, duration=duration,
+              bpm=int(p.get("bpm", 100)), keyscale=p.get("keyscale", "G major"), timesignature="4", inference_steps=8,
+              shift=3.0, thinking=bool(p.get("thinking", True)), use_cot_caption=bool(p.get("cot_caption", False)))
     t0 = time.time()
-    res = generate_music(dit, llm, params, cfg, save_dir=os.path.join(TMP, "pron", _safe(tag)))
+    try:
+        audios, batches = acestep_env.generate_candidates(dit, llm, kw, seeds, os.path.join(TMP, "pron", _safe(tag)),
+                                                          guard=acestep_env.batch_guard(dit, duration))
+    except acestep_env.GenerationFailed as e:
+        if meta is not None:
+            meta["nan_first"] = e.nan_first
+        raise RuntimeError(f"generate_music ({tag}) : {str(e).removeprefix('generate_music : ')}") from e
     dt = round(time.time() - t0, 1)  # les graines ensemble, pour docs/RESULTS.md
-    if not res.success or not res.audios:
-        raise RuntimeError(f"generate_music ({tag}) : {res.error or res.status_message}")
-    lm = (getattr(res, "extra_outputs", None) or {}).get("lm_metadata") or {}
     gens = []
-    for k, a in enumerate(res.audios):
+    for k, a in enumerate(audios):
+        lm = a.get("lm_metadata") or {}
         seed = (a.get("params") or {}).get("seed", seeds[min(k, len(seeds) - 1)])
         mp3 = os.path.join(out_dir, f"{_safe(tag)}_s{seed}.mp3")
         encode_mp3(a["path"], mp3)
         gens.append({"tag": tag, "seed": seed, "wav": a["path"], "mp3": os.path.relpath(mp3, WORK), "gen_s": dt,
+                     "gen_calls": batches["calls"],
                      "lm_language": lm.get("language") if isinstance(lm, dict) else None})
     return gens
 
@@ -296,7 +303,8 @@ def run(job):
     for tag, sung, lang, units, display in plan:
         job.start(f"generation_{_safe(tag)}")
         log("Variante", tag, "|", sung.replace("\n", " / ")[:300])
-        new = _generate(dit, llm, sung, lang, seeds, p, cap_he if lang == "he" else cap_fr, out_dir, tag)
+        new = _generate(dit, llm, sung, lang, seeds, p, cap_he if lang == "he" else cap_fr, out_dir, tag,
+                        job.result["meta"])
         job.stop(f"generation_{_safe(tag)}")
         job.start(f"mesures_{_safe(tag)}")
         for g in new:
@@ -304,7 +312,7 @@ def run(job):
                      batch_sizes if not gens else [1])
             gens.append({k: v for k, v in g.items() if k != "wav"})
         job.stop(f"mesures_{_safe(tag)}")
-        job.result["meta"]["vram_pic_go"] = peak_vram_gb()
+        job.result["meta"]["vram_pic_go"] = acestep_env.merge_peak_go(peak_vram_gb(), dit)  # pic du DiT gardé
         job.save()  # résultats partiels : utiles même si le notebook est coupé
 
     summary = summarize(rows, [t for t, *_ in plan])
@@ -313,7 +321,7 @@ def run(job):
                   "sync": _sync_summary(gens)})
     job.result["outputs"] = {"dossier": "pron_bench", "ecoute": "pron_bench/ecoute.csv",
                              "ecoute_aveugle": "pron_bench/ecoute_aveugle.csv"}
-    job.result["meta"]["vram_pic_go"] = peak_vram_gb()
+    job.result["meta"]["vram_pic_go"] = acestep_env.merge_peak_go(peak_vram_gb(), dit)
     shutil.rmtree(os.path.join(TMP, "pron"), ignore_errors=True)
 
 

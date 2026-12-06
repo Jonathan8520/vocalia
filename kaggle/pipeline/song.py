@@ -11,7 +11,14 @@ d'affichage. Paramètre facultatif du job : "pron": {"het": "<graphie du ח>", "
 
 Paroles synchronisées : après les contrôles, Whisper (déjà chargé) donne les mots horodatés de la chanson retenue ;
 lyricsync aligne les vers de p["lyrics"] (song.lyrics, le texte que voit la mère) -> meta.lyrics_timing (contrat
-dans lyricsync.py), ou None si l'alignement est douteux. Une erreur ici ne fait jamais échouer la chanson."""
+dans lyricsync.py), ou None si l'alignement est douteux. Une erreur ici ne fait jamais échouer la chanson.
+
+Candidates (generate) : la garde de VRAM d'ACE-Step réduirait le lot APRÈS que le LM a produit les codes de toutes
+les candidates (une seule chanson de 180 s tient sur la T4 du DiT en float32). Le lot sûr k est donc calculé avant le
+LM, et les n candidates sont générées en appels de taille <= k, avec des graines distinctes (meta.batches),
+reproductibles à découpage identique (acestep_env.candidate_seeds). Chaque appel refait la phase 1 du LM (CoT) :
+langue devinée, bpm et tonalité s'ils manquent, légende réécrite ; meta.lm_language est donc lu sur la candidate
+retenue. En cas d'échec, meta.nan_first donne le premier sous-module non fini vu par la sonde d'acestep_env."""
 import os
 import shutil
 
@@ -49,7 +56,7 @@ def run(job):
     job.stop("chargement_modeles")
     log(gpu_report())
 
-    from acestep.inference import GenerationConfig, GenerationParams, create_sample, generate_music
+    from acestep.inference import create_sample
 
     language, mix = language_of(p), mix_of(p)
     lyrics = normalize_tags((p.get("lyrics") or "").strip())
@@ -87,48 +94,47 @@ def run(job):
         log("Graphie chantée :", job.result["meta"]["pron"])
 
     # Hébreu sans niqqud pour ACE-Step : le tokenizer Qwen3 découpe les points-voyelles en octets (sans effet ailleurs).
-    params = GenerationParams(caption=cap, lyrics=strip_niqqud(sung), vocal_language=language,
-                              duration=target, bpm=bpm, keyscale=keyscale, inference_steps=8, shift=3.0,
-                              thinking=True, seed=int(p.get("seed", -1)))
-    config = GenerationConfig(batch_size=n, audio_format="wav", use_random_seed=int(p.get("seed", -1)) < 0)
+    kw = dict(caption=cap, lyrics=strip_niqqud(sung), vocal_language=language, duration=target, bpm=bpm,
+              keyscale=keyscale, inference_steps=8, shift=3.0, thinking=True)
     gen_dir = os.path.join(TMP, "gen")
     job.start("generation_musique")
-    res = generate_music(dit, llm, params, config, save_dir=gen_dir)
-    job.stop("generation_musique")
-    if not res.success or not res.audios:
-        raise RuntimeError(f"generate_music : {res.error or res.status_message}")
-    job.result["meta"]["vram_pic_go"] = peak_vram_gb()
-    # Langue que le LM d'ACE-Step a devinée d'après les paroles (il ne reçoit pas celle de Vocalia) : à surveiller
-    # pour les chansons mélangées ou en hébreu. Le DiT, lui, reçoit bien vocal_language.
-    lm_meta = (getattr(res, "extra_outputs", None) or {}).get("lm_metadata") or {}
-    if isinstance(lm_meta, dict) and lm_meta.get("language"):
-        job.result["meta"]["lm_language"] = lm_meta.get("language")
-        log("Langue devinée par le LM d'ACE-Step :", lm_meta.get("language"), "| demandée :", language)
+    try:
+        audios = generate(job, dit, llm, kw, n, target, int(p.get("seed", -1)), gen_dir)
+    finally:
+        job.stop("generation_musique")
+    # Go (1e9), comme les autres jobs ; le GPU du DiT est corrigé des remises à zéro du pic faites à chaque appel.
+    job.result["meta"]["vram_pic_go"] = acestep_env.merge_peak_go(peak_vram_gb(), dit)
 
     job.start("controles")
     tr = Transcriber(device="cuda:1" if _gpus() > 1 else "cuda:0")
     job.result["meta"]["whisper_source"] = tr.source
     reports = []
-    for a in res.audios:
+    for a in audios:
         r = full_report(a["path"], lyrics, tr, language=language, mix=mix, phrases=phrases)
         r["seed"] = (a.get("params") or {}).get("seed")
+        r["lm_language"] = _lm_language(a)
         reports.append(r)
         log("Contrôle :", r["verdict"], r.get("intelligibility"), r["signal"])
     job.stop("controles")
 
     best = max(range(len(reports)), key=lambda i: (reports[i]["verdict"]["pass"],
                                                    (reports[i].get("intelligibility") or {}).get("recall") or 0))
+    # Langue que le LM d'ACE-Step a devinée d'après les paroles (il ne reçoit pas celle de Vocalia) pour la chanson
+    # livrée : à surveiller pour les chansons mélangées ou en hébreu. Le DiT, lui, reçoit bien vocal_language.
+    if reports[best]["lm_language"]:
+        job.result["meta"]["lm_language"] = reports[best]["lm_language"]
+        log("Langue devinée par le LM d'ACE-Step :", reports[best]["lm_language"], "| demandée :", language)
     job.start("paroles_synchro")
     # Vers numérotés sur le texte que voit la mère (song.lyrics = p["lyrics"]), pas sur sa version normalisée.
     display = p.get("lyrics") if isinstance(p.get("lyrics"), str) and p.get("lyrics").strip() else lyrics
-    timing, sync = sync_lyrics(tr, res.audios[best]["path"], display, language,
+    timing, sync = sync_lyrics(tr, audios[best]["path"], display, language,
                                sung=to_singing(display, language, mix, het=het, fin=fin, phrases=phrases))
     job.stop("paroles_synchro")
     job.start("encodage_mp3")
     out = os.path.join(WORK, "chanson.mp3")
-    encode_mp3(res.audios[best]["path"], out)
+    encode_mp3(audios[best]["path"], out)
     if p.get("keep_candidates"):
-        for i, a in enumerate(res.audios):
+        for i, a in enumerate(audios):
             if i != best:
                 encode_mp3(a["path"], os.path.join(WORK, f"candidat_{i}.mp3"))
     job.stop("encodage_mp3")
@@ -141,6 +147,33 @@ def run(job):
         "duration_s": reports[best]["signal"]["duration_s"], "lyrics_timing": timing,
     })
     shutil.rmtree(gen_dir, ignore_errors=True)
+
+
+def generate(job, dit, llm, kw, n, duration_s, seed=-1, save_dir=None, api=None):
+    """n candidates sans que la garde de VRAM d'ACE-Step en jette après coup : lot sûr k calculé avant le LM (même
+    formule et même mémoire libre que la garde), appels successifs de taille <= k, graines distinctes, reproductibles
+    à découpage identique (acestep_env.candidate_seeds). kw : paramètres de GenerationParams sans la graine. Écrit
+    meta.batches (n, k, calls, détail par appel : mémoire en Gio, temps par phase d'ACE-Step) et meta.nan_first en cas
+    d'échec, ou si un appel a échoué ou rendu un audio non fini. Renvoie les audios d'ACE-Step."""
+    meta = job.result["meta"]
+    guard = acestep_env.batch_guard(dit, duration_s)
+    seeds = acestep_env.candidate_seeds(n, seed)
+    try:
+        audios, batches = acestep_env.generate_candidates(dit, llm, kw, seeds, save_dir, guard=guard, api=api)
+    except acestep_env.GenerationFailed as e:
+        meta["batches"] = e.batches
+        meta["nan_first"] = e.nan_first
+        raise
+    meta["batches"] = batches
+    if any(d.get("error") or d.get("nonfinite") or d.get("nan_first") for d in batches["detail"]):
+        meta["nan_first"] = batches.get("nan_first", [])
+    return audios
+
+
+def _lm_language(audio):
+    """Langue devinée par la phase 1 du LM d'ACE-Step pour l'appel qui a produit cette candidate, ou None."""
+    meta = audio.get("lm_metadata") if isinstance(audio, dict) else None
+    return (meta.get("language") or None) if isinstance(meta, dict) else None
 
 
 def sync_lyrics(tr, path, lyrics, language="fr", sung=None):
