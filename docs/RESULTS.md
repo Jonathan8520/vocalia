@@ -210,6 +210,7 @@ Notebook `vocalia-dev-chanson-cpu` (v1), **sans GPU**, chanson courte (60 s), pa
 - **Qualité mesurée** : les deux candidates passent les contrôles. Rappel Whisper 0,67 (retenue) et 0,42, silence 1,5 à 2,8 %, crête −1,1 à −1,7 dBFS. C'est dans la fourchette des chansons faites sur T4 (rappel 0,50 à 0,93). Paroles synchronisées : confiance 0,97, 12 vers sur 12 chantables.
 - **Lecture** : environ 22 min par candidate (LM 470 s, diffusion 180 s, VAE 270 s, Whisper 140 s) plus ~7 min fixes. D'où le choix d'**une candidate à la fois sur CPU** : la seconde n'est faite que si la première échoue aux contrôles (`song.generate_until_pass`). Attendu : ~27 min quand la première passe, ~45 min sinon.
 - **Comparaison** : 8 min sur T4, mais 3 à 5 h d'attente de machine mesurées ce week-end (B5). Sur CPU, la session démarre tout de suite.
+- **Décodage VAE** : sur CPU, ACE-Step décode par fenêtres de 256 trames latentes avec 64 trames de recouvrement de chaque côté. Il n'en garde que 128 par fenêtre, soit deux fois le calcul utile. Passé à 1024 trames sur CPU (`song.CPU_VAE_CHUNK`, commit `333f309`) : environ un tiers de décodage en moins attendu, à mesurer. Le pic de mémoire vive est désormais noté (`meta.cpu.ram_pic_gio`).
 - **Chanson standard (3 min) sur CPU** : banc `vocalia-dev-chanson-cpu` (v2) lancé à 10:19 UTC avec une candidate à la fois. Résultat ci-dessous dès qu'il est connu.
 
 ## Caches de poids (sessions sans GPU, hors quota GPU)
@@ -262,23 +263,26 @@ But : savoir si une partie du travail peut éviter la file d'attente des T4 (B5)
   - M6 Worker déployé : mot de passe, file, API Kaggle, relais des fichiers, cron, tests ;
   - M7 site déployé : toutes les pages de la section 1, application installable.
 - **Jalons commencés** :
-  - M2 : Ministral reste le parolier. Le LM d'ACE-Step est écarté (D19, 1 proposition sur 6 passe les contrôles). Depuis D20, les paroles sont écrites sur CPU (GGUF Q4_K_M, llama.cpp ; 5 sur 6 au banc) sans attendre de T4. Restent les bancs de l'hébreu (Qwen3 contre Ministral, mélange), qui attendent une T4.
-  - M4 : le pipeline de clip est écrit et testé sur CPU (403 tests ; quatre revues adversariales, défauts corrigés jusqu'au commit 272b694) ; le premier clip de 30 s attend une T4 depuis 06:04 UTC (version fc10ba3 : sans les correctifs 2a5d0d6 à 272b694, qui portent sur les cas rares : redémarrage d'un serveur, rythme mesuré, échéance, reprise, suite, deux GPU qui finissent en même temps).
+  - M2 : Ministral reste le parolier. Le LM d'ACE-Step est écarté (D19, 1 proposition sur 6 passe les contrôles). Depuis D20, les paroles sont écrites sur CPU (GGUF Q4_K_M, llama.cpp ; 5 sur 6 au banc) sans attendre de T4. Mélange de langues sur CPU : 3 bons sur 4, le défaut restant (vers en anglais) est maintenant refusé. Hébreu complet sur CPU : 4 sur 6 après correction du compte des syllabes, mais hébreu faible à la lecture ; le banc Qwen3 sur GPU, pour comparer, attend une T4.
+  - M4 : le pipeline de clip est écrit et testé sur CPU (420 tests du pipeline, quatre revues adversariales). Le premier clip de 30 s attend une T4 depuis 06:04 UTC (plus de 4 h). Il tourne sur la version fc10ba3, sans les correctifs 2a5d0d6 à 272b694, qui portent sur des cas rares.
   - M8 : historique git vérifié, README mis à jour.
+- **Chansons courtes sur CPU (D21)** : 43 min mesurées pour 2 candidates, sans attente de machine. Depuis, une candidate à la fois (la seconde seulement si besoin) et un décodage VAE moins redondant : ~25 min attendues. Déployé (`SONG_CPU = "courte"`). Une chanson courte de test, lancée depuis le site, et le banc de 3 min sur CPU sont en cours.
 - **Prononciation du ח** : le banc `pron_bench` a tranché pour la graphie chantée « kh » (D18) ; « r », la valeur provisoire, était la pire. Écoute de Jonathan facultative.
 - **Mesures clés** :
-  - paroles en ~5 min et chanson courte en ~8 min, démarrage compris, une fois la machine obtenue ;
+  - paroles sur CPU en ~8 min du clic au résultat ;
+  - chanson courte en ~8 min sur T4 une fois la machine obtenue, ~25 à 45 min sur CPU sans attente ;
   - un plan animé de 5 s en 849 s, deux en parallèle en 823 s ;
   - clip de 3 min estimé à ~3 h 15.
-- **GPU consommé** : 2,28 h sur 30 h cette semaine (relevé à 05:58 UTC le 6).
+- **GPU consommé** : 2,55 h sur 30 h cette semaine (relevé à 10:13 UTC le 6).
 - **Fabrication des clips** : fermée sur le site (`CLIPS_READY = "0"`) tant que le premier clip réel n'est pas validé. Les demandes de clip restent gardées en file.
 - **Problèmes ouverts** :
-  - attentes de 3 h à près de 5 h avant qu'une T4 démarre (B5) ; atténuées pour les paroles, désormais sur CPU (D20) ;
+  - attentes de 3 h à près de 5 h avant qu'une T4 démarre (B5) ; atténuées pour les paroles et les chansons courtes, désormais sur CPU (D20, D21) ;
   - session fantôme (B4) ;
-  - chanson standard de 3 min pas encore mesurée de bout en bout.
+  - chanson standard de 3 min pas encore mesurée de bout en bout (sa musique attend une T4 depuis 08:36 UTC).
 - **Prochaine étape** :
   1. analyser le clip M4 (contrôles, planches de vignettes, temps) ;
-  2. tester un clip depuis le site, puis ouvrir les clips ;
-  3. M5 (clip de 3 min) ;
-  4. bancs de l'hébreu (Qwen3, mélange) pour finir M2 ;
-  5. surveiller la qualité des paroles sur CPU sur les premières vraies demandes.
+  2. chanson de 3 min sur CPU : la passer sur CPU si elle y prend nettement moins que les attentes de T4 ;
+  3. tester un clip depuis le site, puis ouvrir les clips ;
+  4. M5 (clip de 3 min) ;
+  5. banc Qwen3 de l'hébreu pour finir M2 ;
+  6. surveiller la qualité des paroles sur CPU sur les premières vraies demandes.
