@@ -201,6 +201,7 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
   - ACE-Step 1.5 (DiT, LM 1.7B) et Whisper en float32 sur les 4 processeurs ; mêmes poids (`vocalia-poids-chanson`), mêmes contrôles, même résultat pour le site.
   - Sur CPU, les candidates sont faites **une par une** : la seconde seulement si la première échoue aux contrôles (`song.generate_until_pass`). Sur GPU, rien ne change : 2 candidates, puis la meilleure.
   - Le Worker garde une place CPU pour les paroles (`MAX_RUNNING_SONG_CPU`, défaut : `MAX_RUNNING_CPU − 1`) et annonce une attente honnête.
+  - Mémoire vive (31 Go, tout en float32) : ACE-Step est libéré avant les paroles synchronisées, et Whisper avant une seconde candidate. Sans cela, la première chanson de test a été tuée (voir RESULTS, « Chanson sur CPU »).
 - **Pourquoi** :
   - Banc `vocalia-dev-chanson-cpu` : 43 min pour 2 candidates, les deux réussies (rappel Whisper 0,67 et 0,42, dans la fourchette des chansons faites sur T4). Environ 22 min par candidate : une à la fois donne ~27 min quand la première passe.
   - Sur T4, la même chanson prend 8 min, mais une T4 se fait attendre 3 à 5 h ce week-end (B5). Une session CPU démarre tout de suite. Un résultat sûr en une demi-heure vaut mieux qu'un résultat incertain entre 10 min et 5 h.

@@ -417,6 +417,40 @@ def _watch_decode(h, marks):
                 pass
 
 
+# Modèles tenus par le gestionnaire du DiT d'ACE-Step (init_service_loader*.py, ca1e85f) : DiT, VAE, encodeur de texte.
+DIT_PARTS = ("model", "vae", "text_encoder", "text_tokenizer", "silence_latent", "mlx_vae")
+
+
+def release(dit, llm):
+    """Libère les modèles d'ACE-Step (LM par LLMHandler.unload, puis DiT, VAE et encodeur de texte) quand la musique
+    est faite ; les audios déjà décodés ne sont pas touchés. Sur une session CPU (31 Go de mémoire vive, tout en
+    float32), les paroles synchronisées (Whisper qui garde ses attentions) ne tenaient plus à côté : session tuée
+    pendant « paroles_synchro » le 2026-12-06. Renvoie la liste de ce qui a été libéré. Ne lève jamais d'exception."""
+    import gc
+    freed = []
+    try:
+        if llm is not None and getattr(llm, "llm", None) is not None and hasattr(llm, "unload"):
+            llm.unload()
+            freed.append("lm")
+    except Exception as e:
+        log("Libération du LM d'ACE-Step impossible :", repr(e)[:300])
+    for name in DIT_PARTS:
+        if getattr(dit, name, None) is not None:
+            try:
+                setattr(dit, name, None)
+                freed.append(name)
+            except Exception as e:
+                log(f"Libération de {name} impossible :", repr(e)[:300])
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+    return freed
+
+
 def merge_peak_go(peaks, h):
     """meta.vram_pic_go : pics par GPU en Go (1e9 octets, comme common.peak_vram_gb, à ne pas confondre avec les Gio de
     meta.batches : 13,58 Go = 12,65 Gio), corrigés pour le GPU du DiT, dont generate_candidates remet le pic à zéro à
