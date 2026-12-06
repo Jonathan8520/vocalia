@@ -784,8 +784,14 @@ class Clip:
         if "storyboard" not in st:
             return
         redo = {int(n) for n, r in st["shots"].items() if r.get("status") == "failed"}
-        # plans repris à l'échéance (tail_reuse) d'une session finie en sortie partielle : jamais essayés, refaits
-        redo |= {int(n) for n, r in st["shots"].items() if r.get("tail") and r.get("status") == "fallback"}
+        # plans repris à l'échéance (tail_reuse), jamais essayés : refaits, sauf après un échec des contrôles finaux
+        # (l'animation était finie : la suite ne refait que le montage, la reprise reste)
+        tail = {int(n) for n, r in st["shots"].items() if r.get("tail") and r.get("status") == "fallback"}
+        if err.get("kind") == "final":
+            for n in tail:
+                st["shots"][str(n)].pop("tail", None)
+        else:
+            redo |= tail
         if err.get("kind") == "fallback":
             redo |= {int(n) for n in st.get("fallback") or []}
         for n in sorted(redo):
@@ -1413,6 +1419,7 @@ class Clip:
         if len(wan) <= 1:
             return {"n": n, "mode": "main", "seed": self.wan_seed(n) + SEED_RETRY, "rife": self.rife}
         if self.reassign(n):
+            self.drop_best(n)
             return None
         return {"n": n, "mode": "backup", "seed": self.wan_seed(n) + SEED_BACKUP, "rife": self.rife}
 
@@ -1480,14 +1487,17 @@ class Clip:
             elif self.reassign(n, max_share=REUSE_SHARE_LONG, quiet=True) or self.reassign(n, caps=False, quiet=True):
                 moved.append(n)
             else:
-                self.state.clear()  # en place : self.sb et les autres lecteurs suivent l'état rendu
-                self.state.update(snap)
+                for k in [k for k in self.state if k not in snap]:
+                    del self.state[k]
+                self.state.update(snap)  # en place, sans fenêtre où « storyboard » manque
                 return False
         for n in moved:
             self.rec(n)["tail"] = True
             with contextlib.suppress(OSError):
                 os.remove((self.best.pop(n, None) or {}).get("path") or "")
             self.warn(f"échéance : plan {n} pas lancé, créneaux repris d'un plan voisin")
+        for n in accept:  # en vol jusqu'à leur shot_done : maybe_degrade (checkpoint) ne les convertit pas
+            self.inflight[n] = self.best[n]["item"]
         for n in accept:
             b = self.best.pop(n)
             self.warn(f"échéance : plan {n} gardé avec un soupçon : {'; '.join(b['q'].get('suspect') or [])[:200]}")
@@ -1775,6 +1785,13 @@ class Clip:
         log(f"Plan {n} fait ({item['mode']}, graine {item['seed']}, {q.get('frames')} images)")
         self.checkpoint()
 
+    def drop_best(self, n):
+        """Meilleur essai gardé d'un plan repris d'un voisin ou abandonné : fichier effacé."""
+        b = self.best.pop(n, None)
+        if b:
+            with contextlib.suppress(OSError):
+                os.remove(b["path"])
+
     def keep_best(self, n, item, q, mp4, expected):
         """Garde le meilleur essai raté UTILISABLE : bon nombre d'images et aucun problème de contenu (figé, noir,
         uniforme, sans mouvement, cadence) ; seuls des soupçons (coupe, transformation progressive) sont tolérés.
@@ -1785,7 +1802,7 @@ class Clip:
         usable = q.get("frames") == expected and not q.get("problems")
         score = len(q.get("suspect") or [])
         if usable and (old is None or score < old["score"]):
-            path = os.path.join(self.tmp, "plans", f"meilleur_{n:03d}_{self.seq}.mp4")
+            path = os.path.join(self.tmp, "plans", f"meilleur_{os.path.basename(mp4)}")  # un nom par vidéo
             os.replace(mp4, path)
             if old:
                 with contextlib.suppress(OSError):
@@ -1812,7 +1829,9 @@ class Clip:
             else:
                 nxt = self.next_try(n, rec["tries"][-1])
                 if nxt is not None and not self.start_ok(n, nxt["mode"] == "backup"):
-                    nxt, failed = None, True
+                    nxt = None  # essai suivant impossible (pas d'image de départ) : meilleur essai gardé s'il y en a un
+                    accept = self.best.pop(n, None)
+                    failed = accept is None
                 if nxt is not None:
                     self.pending.appendleft(nxt)
         if accept:
@@ -1829,6 +1848,7 @@ class Clip:
         créneaux reprennent un plan voisin en fin d'animation (resolve_failed). Jamais une image fixe livrée."""
         with self.lock:
             self.inflight.pop(n, None)
+            self.drop_best(n)  # aucun essai utilisable gardé (sinon attempt_failed l'aurait accepté)
             if self.reassign(n, max_share=REUSE_SHARE_LONG):
                 pass
             else:
@@ -1962,6 +1982,7 @@ class Clip:
                 sh["done"] = sh["n"] in done
                 if sh.get("dropped") and self.rec(sh["n"]).get("status") == "todo":
                     self.rec(sh["n"])["status"] = sh["status"] = "dropped"
+                    self.drop_best(sh["n"])
             if conv:
                 d = self.state.get("degraded") or {"segments": 0}
                 d.update({"segments": d["segments"] + conv, "reason": "echeance"})
@@ -1969,9 +1990,20 @@ class Clip:
                 self.warn(f"échéance : {conv} créneau(x) de plus repris d'autres plans")
                 self.save_state()
 
+    def suite_todo(self, kind=None):
+        """Plans que la suite refera vraiment (même règle qu'adopt_previous) : à faire, repris à l'échéance (sauf
+        échec « final »), et tous les plans en repli après « trop de plans ratés ». Le Worker dimensionne l'échéance
+        et le quota de la suite sur ce nombre. Majorant : une reprise impossible à annuler reste gardée."""
+        s = set(self.todo_ns())
+        if kind != "final":
+            s |= {int(n) for n, r in self.state["shots"].items() if r.get("tail") and r.get("status") == "fallback"}
+        if kind == "fallback":
+            s |= {int(n) for n in self.state.get("fallback") or []}
+        return sorted(s)
+
     def write_partial(self, reason=None, error=None):
         r = self.job.result
-        r.update({"ok": False, "partial": True, "done": self.done_ns(), "todo": self.todo_ns()})
+        r.update({"ok": False, "partial": True, "done": self.done_ns(), "todo": self.suite_todo()})
         if reason:
             r["stopped"] = reason
         if error:
@@ -2298,16 +2330,14 @@ class Clip:
         r["partial"] = False
         if not self.state or "storyboard" not in self.state:
             return
-        todo = self.todo_ns()
-        if isinstance(err, ClipError):
-            self.state["clip_error"] = {"kind": err.kind, "message": str(err)[:300]}
-            r["clip_error"] = {"kind": err.kind}
-            if err.kind == "fallback":
-                # result.todo : ce que la suite refera vraiment, pas seulement todo_ns(). adopt_previous remet en
-                # « todo » tous les plans en repli : repris d'un voisin (dropped, hors de live()), faits en secours ou
-                # gardés avec un soupçon (aussi dans done). Majorant : une reprise impossible à annuler reste gardée.
-                # Le Worker dimensionne l'échéance et le quota de la suite sur ce nombre.
-                todo = sorted(set(todo) | {int(n) for n in self.state.get("fallback") or []})
+        kind = err.kind if isinstance(err, ClipError) else None
+        if kind:
+            self.state["clip_error"] = {"kind": kind, "message": str(err)[:300]}
+            r["clip_error"] = {"kind": kind}
+        # result.todo : ce que la suite refera vraiment, pas seulement todo_ns() (« fallback » : adopt_previous remet
+        # en « todo » tous les plans en repli, repris d'un voisin, faits en secours ou gardés avec un soupçon ; plans
+        # repris à l'échéance). Le Worker dimensionne l'échéance et le quota de la suite sur ce nombre.
+        todo = self.suite_todo(kind)
         with contextlib.suppress(Exception):
             self.close_session()
         items = [{"path": self.wpath(self.rec(n)["file"]), "label": str(n), "at": 1.0} for n in self.done_ns()]

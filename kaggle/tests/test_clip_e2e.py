@@ -904,6 +904,67 @@ class UnitTest(unittest.TestCase):
             self.assertEqual((c.state["fallback"], c.best), ([last], {}))
             self.assertTrue(os.path.isfile(os.path.join(tmp, "w", r["file"])))
 
+    def test_echeance_acceptes_proteges_de_la_degradation(self):
+        """tail_reuse garde les meilleurs essais des plans 7 et 14 ; le shot_done du plan 7 appelle checkpoint, donc
+        maybe_degrade : le plan 14, pas encore fait, ne doit pas être converti (supprimé, créneau repris d'un voisin)
+        puis marqué fait quand même."""
+        layout = [("intro", 0.0), ("verse", 5.1), ("chorus", 24.3), ("verse", 43.5)]
+        clock = [0.0]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(clip, "log", _quiet), \
+                mock.patch.object(clip.Clip, "wpath", lambda self, rel: os.path.join(tmp, "w", rel)):
+            c = self._tail_clip(layout, (7, 14), clock)
+            c.tmp, c.seq, c.rife = tmp, 7, "rife"
+            c.done_times, c.session = [], {"shots": 0}
+            c.save_state, c.checkpoint = (lambda: None), c.maybe_degrade
+            os.makedirs(os.path.join(tmp, "plans"))
+            for n in (7, 14):
+                c.rec(n)["tries"] = [{"mode": "main", "pass": False}]
+                path = os.path.join(tmp, "plans", f"meilleur_{n:03d}.mp4")
+                open(path, "wb").close()
+                fr = int(c.shot(n)["frames_src"])
+                item = {"n": n, "mode": "main", "seed": 100 + n, "rife": "rife", "frames_src": fr, "t0": 0.0,
+                        "camera": None, "tag": f"p{n}"}
+                q = {"pass": False, "problems": [], "suspect": ["transformation progressive"],
+                     "frames": (fr - 1) * clip.INTERP + 1}
+                c.best[n] = {"score": 1, "path": path, "q": q, "item": item}
+            self.assertFalse(self._tail_clip(layout, (7, 14), [0.0]).reassign(14, quiet=True))  # 14 : pas de reprise simple
+            clock[0] = c.deadline.stop_at - c.post_estimate() - 200.0  # porte fermée, montage encore possible
+            segs14 = list(c.shot(14)["segments"])
+            self.assertIsNone(c.next_item())
+            self.assertIsNone(c.stop_reason)
+            for n in (7, 14):
+                r = c.rec(n)
+                self.assertEqual((r["status"], r["accepted"], c.shot(n).get("dropped")), ("done", True, None), n)
+                self.assertTrue(os.path.isfile(os.path.join(tmp, "w", r["file"])))
+            self.assertEqual([c.sb["segments"][k]["shot"] for k in segs14], [14] * len(segs14))
+            self.assertEqual((sorted(c.state["fallback"]), c.inflight, c.best), ([7, 14], {}, {}))
+            cuts.check_links(c.sb["segments"], c.sb["shots"])
+
+    def test_echeance_todo_de_la_suite(self):
+        """result.todo (write_partial, hard_failure) compte les plans repris à l'échéance, que la suite refait ;
+        après un échec des contrôles finaux, la suite ne refait que le montage : reprise gardée, pas dans todo."""
+        bridge = [("intro", 0.0), ("verse", 5.1), ("bridge", 24.3), ("verse", 43.5)]
+        with mock.patch.object(clip, "log", _quiet):
+            c = self._tail_clip(bridge, (5,), [7700.0])
+            self.assertIsNone(c.next_item())
+            self.assertEqual((c.todo_ns(), c.suite_todo(), c.suite_todo("final")), ([], [5], []))
+            self.assertEqual(c.suite_todo("fallback"), [5])
+            c.state["fallback"].append(9)  # autre plan en repli : refait seulement après « trop de plans ratés »
+            self.assertEqual((c.suite_todo(), c.suite_todo("fallback")), ([5], [5, 9]))
+            c.state["fallback"].remove(9)
+            for kind, todo, status in ((None, [5], "todo"), ("final", [], "fallback")):
+                job = mock.Mock(result={"outputs": {}})
+                c.job, c.close_session, c.done_ns = job, (lambda: None), (lambda: [])
+                c.hard_failure(clip.ClipError("x", kind) if kind else RuntimeError("x"))
+                self.assertEqual(job.result["todo"], todo, kind)
+                d = clip.Clip.__new__(clip.Clip)
+                d.warnings, d.lock = [], threading.RLock()
+                with mock.patch.object(clip.Clip, "wpath", lambda self, rel: __file__):
+                    d.adopt_previous(json.loads(json.dumps(c.state)))
+                self.assertEqual((d.rec(5)["status"], "tail" in d.rec(5)), (status, False), kind)
+                self.assertEqual(d.todo_ns(), todo, kind)
+                c.state.pop("clip_error", None)
+
     def test_job_ok_suit_partial(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(common, "WORK", tmp):
             for partial, ok in ((True, False), (False, True), (None, True)):

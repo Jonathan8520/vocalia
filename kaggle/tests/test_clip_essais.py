@@ -45,15 +45,15 @@ class EssaisTest(unittest.TestCase):
                        for i in range(5)]}}
         return c
 
-    def drive(self, c, tmp, cpu):
+    def drive(self, c, tmp, cpu, check=fake_check, reassign=False, start_ok=lambda n, backup: True):
         """Lance les essais de la file comme next_item + stage_full (images ComfyUI « tag_00001_.png »)."""
         launched = []
         with mock.patch.object(clip, "log", lambda *a, **k: None), \
                 mock.patch.object(montage, "encode_frames", fake_encode), \
-                mock.patch.object(clip_qa, "check_shot", fake_check), \
+                mock.patch.object(clip_qa, "check_shot", check), \
                 mock.patch.object(clip, "cpu_interpolate", cpu), \
-                mock.patch.object(c, "reassign", return_value=False), \
-                mock.patch.object(c, "start_ok", return_value=True), \
+                mock.patch.object(c, "reassign", return_value=reassign), \
+                mock.patch.object(c, "start_ok", side_effect=start_ok), \
                 mock.patch.object(c, "checkpoint"), \
                 mock.patch.object(c, "shot_failed") as failed:
             c.pending.append(c.first_try(N))
@@ -87,6 +87,45 @@ class EssaisTest(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(work, r["file"])))
             self.assertEqual(c.state["fallback"], [N])
             self.assertEqual((len(c.pending), c.best), (0, {}))
+            self.assertEqual([p for p in os.listdir(os.path.join(work, "plans")) if p.startswith("meilleur")], [])
+
+    @staticmethod
+    def cpu_raise(src, mp4, expected, workdir, scd=False, presorted=False):
+        raise ValueError("numérotation des images incomplète")
+
+    @staticmethod
+    def check_frozen_second(path, expected, **k):
+        """2e essai Wan figé (problème) : seul le 1er essai (coupe seule) reste utilisable."""
+        if os.path.basename(path).startswith("p003_m2"):
+            return {"pass": False, "problems": ["image figée 2.00 s"], "suspect": [], "cut_inside": False,
+                    "frames": expected}
+        return fake_check(path, expected, **k)
+
+    def test_meilleur_essai_efface_quand_le_plan_est_repris(self):
+        """next_try reprend le plan d'un voisin après deux essais : le meilleur essai gardé est effacé (fichier et
+        entrée), pas laissé dans /tmp jusqu'à la fin de la session."""
+        with tempfile.TemporaryDirectory() as work, mock.patch.object(clip.common, "WORK", work):
+            c = self.clip(work)
+            c.done_times, c.session = [], {"shots": 0}
+            launched, failed = self.drive(c, work, self.cpu_raise, check=self.check_frozen_second, reassign=True)
+            self.assertEqual([m for m, _ in launched], ["main", "main"])
+            failed.assert_not_called()
+            self.assertEqual(c.best, {})
+            self.assertEqual([p for p in os.listdir(os.path.join(work, "plans")) if p.startswith("meilleur")], [])
+
+    def test_secours_impossible_meilleur_essai_garde(self):
+        """Plan de secours impossible (pas d'image de départ) : le meilleur essai déjà fait est gardé avec son
+        soupçon, le plan n'est pas déclaré raté."""
+        with tempfile.TemporaryDirectory() as work, mock.patch.object(clip.common, "WORK", work):
+            c = self.clip(work)
+            c.done_times, c.session = [], {"shots": 0}
+            launched, failed = self.drive(c, work, self.cpu_raise, check=self.check_frozen_second,
+                                          start_ok=lambda n, backup: not backup)
+            self.assertEqual([m for m, _ in launched], ["main", "main"])
+            failed.assert_not_called()
+            r = c.rec(N)
+            self.assertEqual((r["status"], r["accepted"], c.state["fallback"], c.best), ("done", True, [N], {}))
+            self.assertTrue(os.path.isfile(os.path.join(work, r["file"])))
             self.assertEqual([p for p in os.listdir(os.path.join(work, "plans")) if p.startswith("meilleur")], [])
 
     def test_secours_coupe_reinterpolation_avec_soupcon(self):
