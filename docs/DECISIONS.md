@@ -194,3 +194,21 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
   - La quantification Q4 peut coûter un peu de qualité : à surveiller sur les vraies demandes. Revenir au GPU : `LYRICS_CPU = "0"`, puis redéployer le Worker.
 - **Non concerné** : le storyboard des clips (Ministral sur GPU, dans la phase 1 du clip, qui a de toute façon besoin d'une T4).
 
+
+## D21. Chansons courtes sur CPU, une candidate à la fois (2026-12-06, B5)
+
+- **Retenu** : les chansons **courtes** (environ 1 min) sont faites dans une session Kaggle **sans GPU** (`SONG_CPU = "courte"` dans `worker/wrangler.toml`).
+  - ACE-Step 1.5 (DiT, LM 1.7B) et Whisper en float32 sur les 4 processeurs ; mêmes poids (`vocalia-poids-chanson`), mêmes contrôles, même résultat pour le site.
+  - Sur CPU, les candidates sont faites **une par une** : la seconde seulement si la première échoue aux contrôles (`song.generate_until_pass`). Sur GPU, rien ne change : 2 candidates, puis la meilleure.
+  - Le Worker garde une place CPU pour les paroles (`MAX_RUNNING_SONG_CPU`, défaut : `MAX_RUNNING_CPU − 1`) et annonce une attente honnête.
+- **Pourquoi** :
+  - Banc `vocalia-dev-chanson-cpu` : 43 min pour 2 candidates, les deux réussies (rappel Whisper 0,67 et 0,42, dans la fourchette des chansons faites sur T4). Environ 22 min par candidate : une à la fois donne ~27 min quand la première passe.
+  - Sur T4, la même chanson prend 8 min, mais une T4 se fait attendre 3 à 5 h ce week-end (B5). Une session CPU démarre tout de suite. Un résultat sûr en une demi-heure vaut mieux qu'un résultat incertain entre 10 min et 5 h.
+  - Aucun quota GPU consommé : les 30 h restent pour les clips.
+- **Alternatives écartées** :
+  - Lancer sur GPU et basculer sur CPU si l'attente est trop longue : une version en file ne s'annule pas par l'API et semble rester comptée si on la remplace (B4).
+  - Lancer les deux et garder la première arrivée : même problème, et gaspille une place GPU et du quota.
+  - LM 0.6B d'ACE-Step sur CPU (environ 3 fois plus rapide sur la phase 2) : qualité non mesurée, un poids de plus à mettre en cache. À essayer si les 27 min déçoivent.
+  - Regrouper les candidates dans un seul passage du LM (la voie PyTorch d'ACE-Step les traite l'une après l'autre) : demanderait de réécrire une partie de la génération d'ACE-Step. Écarté pour l'instant.
+- **Chansons standard (3 min)** : restent sur GPU (14 min de calcul + l'attente) tant que le banc CPU de 3 min n'est pas mesuré. Elles passeront sur CPU (`SONG_CPU = "courte,standard"`) si elles y prennent nettement moins que les attentes mesurées.
+- **Revenir en arrière** : `SONG_CPU = ""`, puis redéployer le Worker.

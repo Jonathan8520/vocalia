@@ -100,25 +100,32 @@ def run(job):
     kw = dict(caption=cap, lyrics=strip_niqqud(sung), vocal_language=language, duration=target, bpm=bpm,
               keyscale=keyscale, inference_steps=8, shift=3.0, thinking=True)
     gen_dir = os.path.join(TMP, "gen")
-    job.start("generation_musique")
-    try:
-        audios = generate(job, dit, llm, kw, n, target, int(p.get("seed", -1)), gen_dir)
-    finally:
-        job.stop("generation_musique")
-    # Go (1e9), comme les autres jobs ; le GPU du DiT est corrigé des remises à zéro du pic faites à chaque appel.
-    job.result["meta"]["vram_pic_go"] = acestep_env.merge_peak_go(peak_vram_gb(), dit)
+    tr = None
 
-    job.start("controles")
-    tr = Transcriber(device=("cuda:1" if _gpus() > 1 else "cuda:0") if device == "cuda" else "cpu")
-    job.result["meta"]["whisper_source"] = tr.source
-    reports = []
-    for a in audios:
+    def check(a):
+        nonlocal tr
+        if tr is None:
+            tr = Transcriber(device=("cuda:1" if _gpus() > 1 else "cuda:0") if device == "cuda" else "cpu")
+            job.result["meta"]["whisper_source"] = tr.source
         r = full_report(a["path"], lyrics, tr, language=language, mix=mix, phrases=phrases)
         r["seed"] = (a.get("params") or {}).get("seed")
         r["lm_language"] = _lm_language(a)
-        reports.append(r)
         log("Contrôle :", r["verdict"], r.get("intelligibility"), r["signal"])
-    job.stop("controles")
+        return r
+
+    if device == "cpu" and n > 1:
+        audios, reports = generate_until_pass(job, dit, llm, kw, n, target, int(p.get("seed", -1)), gen_dir, check)
+    else:
+        job.start("generation_musique")
+        try:
+            audios = generate(job, dit, llm, kw, n, target, int(p.get("seed", -1)), gen_dir)
+        finally:
+            job.stop("generation_musique")
+        # Go (1e9), comme les autres jobs ; le GPU du DiT est corrigé des remises à zéro du pic faites à chaque appel.
+        job.result["meta"]["vram_pic_go"] = acestep_env.merge_peak_go(peak_vram_gb(), dit)
+        job.start("controles")
+        reports = [check(a) for a in audios]
+        job.stop("controles")
 
     best = max(range(len(reports)), key=lambda i: (reports[i]["verdict"]["pass"],
                                                    (reports[i].get("intelligibility") or {}).get("recall") or 0))
@@ -171,6 +178,51 @@ def generate(job, dit, llm, kw, n, duration_s, seed=-1, save_dir=None, api=None)
     if any(d.get("error") or d.get("nonfinite") or d.get("nan_first") for d in batches["detail"]):
         meta["nan_first"] = batches.get("nan_first", [])
     return audios
+
+
+def generate_until_pass(job, dit, llm, kw, n, duration_s, seed, save_dir, check):
+    """Sans GPU (D21) : les n candidates une par une, chacune contrôlée (check) dès qu'elle est prête ; on s'arrête à
+    la première qui passe les contrôles. Sur CPU, une candidate coûte ~20 min pour 1 min de musique (LM, diffusion
+    et décodage proportionnels au nombre de candidates, mesuré) : la suivante ne sert que si la précédente échoue.
+    Mêmes graines que generate() (candidate_seeds), une par appel. Si un appel échoue alors qu'une candidate est déjà
+    prête, on la garde (comme generate_candidates). Renvoie (audios, reports) ; meta.batches cumule les appels
+    (detail, seeds, calls) avec sequential = True ; timings generation_musique et controles = sommes des passages."""
+    meta, timings = job.result["meta"], job.result["timings"]
+    seeds = acestep_env.candidate_seeds(n, seed)
+    audios, reports, details, spent = [], [], [], {"generation_musique": 0.0, "controles": 0.0}
+    failed = None
+    try:
+        for s in seeds:
+            job.start("generation_musique")
+            meta.pop("batches", None)  # journal de cet appel seulement (ajouté à details ci-dessous)
+            try:
+                got = generate(job, dit, llm, kw, 1, duration_s, s, save_dir)
+            except acestep_env.GenerationFailed as e:
+                if not audios:
+                    raise
+                failed = f"{type(e).__name__}: {e}"[:300]
+                log("Candidate suivante impossible, on garde la précédente :", failed)
+                break
+            finally:
+                spent["generation_musique"] += job.stop("generation_musique")
+                details += (meta.get("batches") or {}).get("detail") or []
+            job.start("controles")
+            try:
+                for a in got:
+                    reports.append(check(a))
+                    audios.append(a)
+            finally:
+                spent["controles"] += job.stop("controles")
+            if any(r["verdict"]["pass"] for r in reports):
+                break
+    finally:
+        meta["batches"] = {**(meta.get("batches") or {}), "n": n, "calls": len(details), "planned_calls": n,
+                           "seeds": [x for d in details for x in d.get("seeds", [])], "detail": details,
+                           "sequential": True}
+        if failed:
+            meta["batches"]["stopped"] = failed
+        timings.update({k: round(v, 1) for k, v in spent.items() if k in timings})
+    return audios, reports
 
 
 def _lm_language(audio):

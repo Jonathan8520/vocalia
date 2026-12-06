@@ -23,7 +23,8 @@ export const DEFAULT_ESTIMATES = {
   'lyrics:cpu': 420,
   'song:courte': 480,
   'song:standard': 840, // 3 min, 2 candidates en lots successifs sur T4 (11 à 13 min attendues, à affiner par la mesure)
-  // Chansons sur CPU (SONG_CPU, D21) : session Kaggle sans GPU, démarrage immédiat (banc vocalia-dev-chanson-cpu).
+  // Chansons sur CPU (SONG_CPU, D21) : session Kaggle sans GPU, démarrage immédiat (banc vocalia-dev-chanson-cpu :
+  // 43 min pour 2 candidates d'une minute ; ~27 min avec une candidate à la fois, la seconde seulement si besoin).
   'song:courte:cpu': 1800,
   'song:standard:cpu': 4800,
   // Clip, formule de départ (gardée jusqu'à deux clips mesurés) : temps fixe + temps par minute de chanson

@@ -19,6 +19,9 @@ Toutes les exécutions sont en mode batch (nouvelle version qui s'arrête à la 
 | 2026-12-06 | vocalia-dev-paroles-acestep (v1) | T4 x2 | 403 s (file d'attente : ~4 min, de 08:25 à 08:29 UTC) | ~0,11 h | M2 : LM d'ACE-Step (1.7B, mode description) sur les 3 descriptions du banc Ministral | **Écarté** : 1 essai sur 6 passe (voir « M2 : LM d'ACE-Step » ci-dessous) |
 | 2026-12-06 | vocalia-dev-paroles-cpu (v1) | **sans GPU** (CPU, 4 processeurs) | 994 s (démarrage immédiat à 08:37 UTC) | 0 h GPU | M2 et B5 : Ministral 3 8B en GGUF Q4_K_M (llama.cpp) sur CPU, même banc que la version GPU | **OK** : 5 sur 6 passent, 3,4 jetons/s ; retenu pour les paroles (D20) |
 | 2026-12-06 | vocalia-c-… (paroles sur CPU, lancé par le Worker déployé avec LYRICS_CPU = 1) | **sans GPU** | 263 s de session ; **8 min 13 s** du clic aux paroles prêtes (09:20:38 → 09:28:51 UTC) | 0 h GPU | D20 en production : description de test (départ à la retraite) | **OK** après correctif : 2e essai accepté ; indications de jeu dans les paroles, corrigées par `strip_directions` (voir « Paroles sur CPU ») |
+| 2026-12-06 | vocalia-dev-paroles-he-cpu (v1) | **sans GPU** | 1 947 s (démarrage immédiat vers 09:35 UTC) | 0 h GPU | M2 : chansons entièrement en hébreu, Ministral 3 8B GGUF sur CPU, 3 descriptions × 2 essais | Contrôles : 1 sur 6, puis 4 sur 6 après correction du seuil des vers longs ; hébreu faible à la lecture (voir « Paroles sur CPU : mélange et hébreu ») |
+| 2026-12-06 | vocalia-dev-paroles-mix-cpu (v1) | **sans GPU** | 709 s (démarrage immédiat vers 09:35 UTC) | 0 h GPU | Quelques mots d'hébreu dans une chanson française, sur CPU, 2 descriptions × 2 essais | 3 bons sur 4 ; le 4e (vers en anglais) est désormais refusé par les contrôles |
+| 2026-12-06 | vocalia-dev-chanson-cpu (v1) | **sans GPU** (4 processeurs) | 2 603 s dans le notebook (09:30 → 10:15 UTC, démarrage immédiat) | 0 h GPU | D21 : chanson courte (60 s, 2 candidates) avec ACE-Step en float32 sur CPU | **OK** : les deux candidates passent les contrôles ; 43 min (voir « Chanson sur CPU ») |
 
 ## M1 : premier essai de chanson sur T4 (2026-12-06)
 
@@ -172,6 +175,42 @@ Notebook `vocalia-dev-paroles-cpu` (v1), **sans GPU**, même banc que Ministral 
 - **Écriture** : 233 s, deux essais (3,3 jetons/s, 4 fils). Le premier est refusé (« pas de refrain »), le second passe.
 - **Défaut trouvé** : le second essai commençait par huit lignes « [Tune] *(guitare douce)* », et le refrain était entre astérisques. Les contrôles l'ont accepté, alors qu'ACE-Step aurait chanté ces indications. **Correctif** (`lyrics.strip_directions`, commit `ee48da3`, appliqué à toutes les réponses du parolier) : retire les astérisques, les parenthèses d'indications de jeu (« (bis) », « (guitare seule) », « x2 »), les lignes sans lettre et les balises inconnues sans vers. Il garde les parenthèses chantées (« (oh oh) »). Rejoué sur cette réponse : quatre sections propres, contrôles passés.
 - **Estimation apprise** par le Worker pour `lyrics:cpu` : 444 s.
+
+## Paroles sur CPU : mélange et hébreu (2026-12-06)
+
+Même moteur que ci-dessus (Ministral 3 8B GGUF Q4_K_M, 4 fils), descriptions de test.
+
+- **Quelques mots d'hébreu dans une chanson française** (`vocalia-dev-paroles-mix-cpu`, 2 descriptions × 2 essais) :
+  - 92 à 232 s par proposition ;
+  - 3 propositions sur 4 bonnes à la lecture : français correct, mots hébreux glissés au bon endroit, ח écrit « kh » ;
+  - la 4e (Hanouka, essai 2) contenait des vers entiers en anglais, que les contrôles laissaient passer. **Correctif** (commit `1139f6c`) : contrôle `english_lines` (deux vers en anglais ou plus font refuser la proposition, sauf si l'anglais est la langue du mélange) et `bracket_lines` (strophes entre crochets).
+- **Chansons entièrement en hébreu** (`vocalia-dev-paroles-he-cpu`, 3 descriptions × 2 essais) :
+  - 2,7 jetons/s (3,3 en français : l'hébreu prend plus de jetons par mot), soit 163 à 475 s par proposition ;
+  - contrôles : 1 sur 6 au départ, presque toujours pour « trop de vers longs ». L'estimation des syllabes en hébreu (sans voyelles écrites) compte en moyenne **1,7 syllabe de trop par vers** (9 vers comptés à la main). Le seuil sur l'estimation passe donc de 12 à 14 en hébreu (commit `b70344f`). Rejoué : **4 sur 6** ;
+  - à la lecture, l'hébreu est faible : accords de genre erronés, quelques mots inventés. Le Q4 sur CPU n'y est peut-être pas pour rien. Une comparaison avec Qwen3 sur GPU attend une T4 (M2, décision de l'hébreu à venir). En attendant, les chansons en hébreu restent possibles mais à relire.
+
+## Chanson sur CPU : ACE-Step en float32 (2026-12-06, D21)
+
+Notebook `vocalia-dev-chanson-cpu` (v1), **sans GPU**, chanson courte (60 s), paroles fournies (anniversaire, texte de test), 2 candidates, code au commit `86554a7`. ACE-Step choisit lui-même le float32 sur CPU (le bfloat16 y est émulé) ; DiT, LM 1.7B et Whisper sur les 4 processeurs (`torch.set_num_threads(4)`, 2 par défaut).
+
+| Étape | Durée |
+|---|---|
+| Installation | 34 s |
+| Copie locale des poids (10,1 Go) | 42 s |
+| Chargement des modèles | 156 s |
+| LM, phase 1 (métadonnées, une fois par appel) | 77 s |
+| LM, phase 2 (codes audio, 300 par candidate) | **944 s** (≈ 470 s par candidate : la voie PyTorch d'ACE-Step traite les candidates l'une après l'autre) |
+| Diffusion (8 étapes, 2 candidates) | 365 s (46 s par étape) |
+| Décodage VAE (2 candidates) | **536 s** |
+| Contrôles Whisper (2 candidates) | 280 s |
+| Paroles synchronisées | 116 s |
+| Encodage MP3 | 19 s |
+| **Total dans le notebook** | **2 603 s (43 min)** |
+
+- **Qualité mesurée** : les deux candidates passent les contrôles. Rappel Whisper 0,67 (retenue) et 0,42, silence 1,5 à 2,8 %, crête −1,1 à −1,7 dBFS. C'est dans la fourchette des chansons faites sur T4 (rappel 0,50 à 0,93). Paroles synchronisées : confiance 0,97, 12 vers sur 12 chantables.
+- **Lecture** : environ 22 min par candidate (LM 470 s, diffusion 180 s, VAE 270 s, Whisper 140 s) plus ~7 min fixes. D'où le choix d'**une candidate à la fois sur CPU** : la seconde n'est faite que si la première échoue aux contrôles (`song.generate_until_pass`). Attendu : ~27 min quand la première passe, ~45 min sinon.
+- **Comparaison** : 8 min sur T4, mais 3 à 5 h d'attente de machine mesurées ce week-end (B5). Sur CPU, la session démarre tout de suite.
+- **Chanson standard (3 min) sur CPU** : banc `vocalia-dev-chanson-cpu` (v2) lancé à 10:19 UTC avec une candidate à la fois. Résultat ci-dessous dès qu'il est connu.
 
 ## Caches de poids (sessions sans GPU, hors quota GPU)
 

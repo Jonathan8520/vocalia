@@ -600,14 +600,16 @@ class SongRunTests(unittest.TestCase):
         def start(self, name):
             pass
 
-        def stop(self, name):
+        def stop(self, name):  # comme common.Job.stop : note la durée et la renvoie
             self.result["timings"][name] = 0.0
+            return 0.0
 
-    def run_standard(self, gpu=None, peaks=None, gpus=2):
+    def run_standard(self, gpu=None, peaks=None, gpus=2, fails=(), plan=None):
         """Chanson standard, 2 candidates, graine 42 ; gpu : FakeCuda du GPU du DiT (sinon pas de CUDA) ; gpus : nombre
-        de GPU vus par song (0 : session Kaggle sans GPU)."""
+        de GPU vus par song (0 : session Kaggle sans GPU) ; fails : graines dont la candidate échoue aux contrôles ;
+        plan : comportement de chaque appel d'ACE-Step (FakeAceStep)."""
         import tempfile
-        fake = FakeAceStep(langs={1: "he"}, gpu=gpu)  # chaque appel a sa phase 1 : la langue devinée peut différer
+        fake = FakeAceStep(langs={1: "he"}, gpu=gpu, plan=plan)  # chaque appel a sa phase 1 : langue devinée propre
         inference = types.ModuleType("acestep.inference")
         inference.GenerationParams, inference.GenerationConfig, inference.generate_music = fake.api
         inference.create_sample = mock.Mock(side_effect=AssertionError("paroles fournies : pas de create_sample"))
@@ -617,7 +619,8 @@ class SongRunTests(unittest.TestCase):
         dit = dit_handler()
 
         def report(path, lyrics, tr, **kw):  # la graine 43 est la plus intelligible
-            return {"verdict": {"pass": True}, "intelligibility": {"recall": 0.9 if "43" in path else 0.5},
+            ok = not any(f"/{x}.wav" in path for x in fails)
+            return {"verdict": {"pass": ok}, "intelligibility": {"recall": 0.9 if "43" in path else 0.5},
                     "signal": {"duration_s": 179.5}}
 
         def mp3(src, dst):
@@ -666,15 +669,49 @@ class SongRunTests(unittest.TestCase):
         self.assertNotIn("cpu", job.result["meta"])
 
     def test_session_sans_gpu(self):
-        # Session Kaggle CPU (D21) : DiT, LM et Whisper sur CPU ; même chanson, mêmes candidates, même contrat.
+        # Session Kaggle CPU (D21) : DiT, LM et Whisper sur CPU, même contrat ; une candidate coûte ~20 min sur CPU :
+        # la première passe les contrôles, on s'arrête là (pas de seconde candidate).
         job, fake, files = self.run_standard(gpus=0, peaks={})
         self.load.assert_called_once_with(device="cpu")
         self.transcriber.assert_called_once_with(device="cpu")
         meta = job.result["meta"]
         self.assertEqual(meta["cpu"], {"threads": 4, "threads_default": 2, "nproc": 4})
-        self.assertEqual((meta["batches"]["n"], meta["batches"]["calls"]), (2, 2))
+        self.assertEqual([c["config"]["seeds"] for c in fake.calls], [[42]])
+        b = meta["batches"]
+        self.assertEqual((b["n"], b["calls"], b["planned_calls"], b["seeds"], b["sequential"]), (2, 1, 2, [42], True))
+        self.assertEqual(len(b["detail"]), 1)
+        self.assertEqual(files, ["chanson.mp3"])
+        self.assertEqual(([r["seed"] for r in job.result["qa"]["candidates"]], job.result["qa"]["chosen"]), ([42], 0))
+        self.assertTrue({"generation_musique", "controles"} <= set(job.result["timings"]))
+        self.assertNotIn("vram_pic_go", meta)
+
+    def test_sans_gpu_seconde_candidate_si_echec(self):
+        job, fake, files = self.run_standard(gpus=0, peaks={}, fails=(42,))
+        self.assertEqual([c["config"]["seeds"] for c in fake.calls], [[42], [43]])
+        b = job.result["meta"]["batches"]
+        self.assertEqual((b["calls"], b["seeds"], len(b["detail"])), (2, [42, 43], 2))
+        self.assertEqual(([r["seed"] for r in job.result["qa"]["candidates"]], job.result["qa"]["chosen"]),
+                         ([42, 43], 1))
         self.assertEqual(files, ["candidat_0.mp3", "chanson.mp3"])
-        self.assertEqual(job.result["qa"]["chosen"], 1)
+        self.transcriber.assert_called_once_with(device="cpu")  # Whisper chargé une seule fois
+
+    def test_sans_gpu_deux_echecs_la_meilleure_livree(self):
+        job, fake, _ = self.run_standard(gpus=0, peaks={}, fails=(42, 43))
+        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual(job.result["qa"]["chosen"], 1)  # aucune ne passe : la plus intelligible, comme sur GPU
+
+    def test_sans_gpu_seconde_generation_impossible(self):
+        # La première a échoué aux contrôles, la seconde ne se génère pas : on livre la première plutôt que rien.
+        job, fake, files = self.run_standard(gpus=0, peaks={}, fails=(42,), plan={1: "raise"})
+        self.assertEqual(len(fake.calls), 2)
+        b = job.result["meta"]["batches"]
+        self.assertEqual(b["calls"], 2)
+        self.assertIn("stopped", b)
+        self.assertEqual(([r["seed"] for r in job.result["qa"]["candidates"]], files), ([42], ["chanson.mp3"]))
+
+    def test_sans_gpu_aucune_candidate(self):
+        with self.assertRaises(ae.GenerationFailed):
+            self.run_standard(gpus=0, peaks={}, plan={0: "raise"})
 
     @unittest.skipIf(torch is None, "torch absent")
     def test_cpu_setup_tous_les_processeurs(self):

@@ -44,7 +44,10 @@ WEIGHTS_LYRICS_CPU = "vocalia-poids-paroles-gguf"
 MAX_RUNNING_CPU = "2"
 # Musique sur CPU (D21) : durées envoyées sur une session Kaggle sans GPU (« courte », « standard », séparées par des
 # virgules), qui démarre sans attendre une T4 mais calcule plus lentement. Vide : toutes les chansons sur GPU.
-SONG_CPU = ""
+# Mesuré le 2026-12-06 : chanson courte en 43 min sur CPU (2 candidates), ~27 min attendues avec une candidate à la
+# fois (la seconde seulement si la première échoue aux contrôles), contre 8 min sur T4 mais 3 à 5 h d'attente de
+# machine mesurées ce week-end (B5).
+SONG_CPU = "courte"
 # Facultatif : MAX_RUNNING_SONG_CPU, chansons sur CPU en même temps (défaut : MAX_RUNNING_CPU − 1, une place CPU
 # toujours gardée pour les paroles).
 # Clip en deux notebooks (CLIP_PHASES = "2") : phase 1 « images » (WEIGHTS_CLIP1), puis phase 2 « animation »
