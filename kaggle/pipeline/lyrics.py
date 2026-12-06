@@ -198,29 +198,61 @@ def brief(p):
 
 
 # Indications de jeu que le parolier glisse parfois dans les paroles (vu le 2026-12-06, Ministral sur CPU : huit lignes
-# « [Tune] *(guitare douce)* » en tête, refrain entre astérisques) : ACE-Step les chanterait. Une parenthèse qui en
-# contient une est retirée (« (bis) », « (guitare seule) », « (voix douce) ») ; une parenthèse chantée (« (oh oh) »,
-# « (pour toi) ») reste.
-DIRECTION_RE = re.compile(
-    r"\b(?:guitares?|guitar|piano|voix|vocal\w*|instrument\w*|musique|musical\w*|m[ée]lodie|batterie|drums|"
-    r"percussions?|violons?|violoncelle|cordes|strings|basse|synth\w*|accords?|accord[ée]on|tempo|rythme|solo|reprise|"
-    r"pause|silence|fondu|fade\w*|intro\w*|outro|interlude|refrain|couplet|ch(?:œ|oe)urs?|suspens|r[ée]sonn\w*|parl[ée]e?s?|"
-    r"spoken|chuchot\w*|whisper\w*|murmur\w*|fredonn\w*|humming|cappella|crescendo|decrescendo|applaudissements|bis|"
-    r"tutti|bpm)\b|\b\d\s*x\b|\bx\s*\d\b", re.I)
+# « [Tune] *(guitare douce)* » en tête, refrain entre astérisques) : ACE-Step les chanterait (il chante le contenu des
+# parenthèses comme des chœurs, docs/en/Tutorial.md d'ACE-Step). Une parenthèse n'est retirée que si TOUS ses mots
+# sont des mots d'indication (DIRECTION_WORD) ou de simples liaisons (DIRECTION_FILLER) et qu'il y a au moins un mot
+# d'indication : « (bis) », « (guitare seule) », « (voix qui s'élève doucement) », « (2 fois) » partent ; un écho
+# chanté reste, même s'il contient un de ces mots : « (parle-moi) », « (ta voix) », « (solo tu) », « (dans le silence) ».
+DIRECTION_WORD = re.compile(
+    r"guitares?|guitars?|piano|voix|vocals?|vocal\w*|instrument\w*|musique|music|musical\w*|m[ée]lodies?|batterie|"
+    r"drums?|percussions?|violons?|violoncelles?|cordes|strings|basses?|synth\w*|accords?|accord[ée]ons?|tempo|rythmes?|"
+    r"solos?|reprises?|pauses?|silences?|fondu|fade\w*|intro\w*|outro|interludes?|refrains?|couplets?|ch(?:œ|oe)urs?|"
+    r"suspens|r[ée]sonn\w*|parl[ée]e?s?|spoken|chuchot\w*|whisper\w*|murmur\w*|fredonn\w*|humming|cappella|crescendo|"
+    r"decrescendo|applaudissements|bis|tutti|bpm|break|fois|r[ée]p[ée]t\w*|repeat\w*|x?\d+x?|[x×]\d*|\d*[x×]|"
+    r"instrumental\w*|chorus|verse|bridge|pont|hook", re.I)
+DIRECTION_FILLER = re.compile(
+    r"douce?s?|doux|doucement|seule?s?|lente?s?|lentement|l[ée]g[eè]re?s?|l[ée]g[eè]rement|forte?s?|fortement|qui|s|"
+    r"[ée]l[èe]ve|monte|et|avec|de|du|des|la|le|les|l|en|un|une|comme|plus|calme|acoustiques?|[ée]lectriques?|soft|"
+    r"slow|only|and|with|a|the|deux|trois|quatre|two|three|times|puis|then|fin|end|sur|on|au", re.I)
+
+
+def _is_direction(inner):
+    words = [w for w in re.split(r"[\s,;:+/&’'.!?()\[\]–—-]+", inner) if w]
+    return (any(DIRECTION_WORD.fullmatch(w) for w in words)
+            and all(DIRECTION_WORD.fullmatch(w) or DIRECTION_FILLER.fullmatch(w) for w in words))
+
+
+def _folded_words(text):
+    return " ".join(re.findall(r"\w+", _fold(text).lower()))
+
+
 _KNOWN_TAGS = {k for k in TAG_FR_EN} | {v.lower().replace(" ", "-") for v in TAG_FR_EN.values()}
 
 
 def _tag_known(raw):
-    base = raw.partition(" - ")[0]
-    base = re.sub(r"\s*\d+\s*$", "", base)
-    return _fold(base).strip().lower().replace(" ", "-") in _KNOWN_TAGS
+    """Balise de structure qu'ACE-Step comprend : nom connu (« Couplet 2 », « Pre-Chorus ») ou qui commence par un mot
+    connu (« Instrumental Break », « Intro: Whistling »)."""
+    base = re.sub(r"\s*\d+\s*$", "", raw.partition(" - ")[0])
+    key = _fold(base).strip().lower()
+    first = re.split(r"[\s:/–—]+", key)[0] if key else ""
+    return key.replace(" ", "-") in _KNOWN_TAGS or first in _KNOWN_TAGS
 
 
-def strip_directions(lyrics):
+def strip_directions(lyrics, keep=()):
     """Retire de paroles écrites par le parolier ce qui ne se chante pas : astérisques de mise en forme, parenthèses
-    d'indications de jeu (DIRECTION_RE), lignes sans lettre (« ] », « … »), balises inconnues restées sans vers
+    d'indications de jeu (_is_direction), marques de répétition (« x2 », « ×2 », « Bis » seul), étiquettes de chœur
+    (« (Chœur : … ) » garde son texte), lignes sans lettre (« ] », « … »), balises inconnues restées sans vers
     (« [Tune] »). Une balise suivie de texte sur la même ligne est séparée de ce texte. Les balises connues sans vers
-    ([Intro], [Instrumental]...) restent : ACE-Step en fait des passages instrumentaux."""
+    ([Intro], [Instrumental]...) restent : ACE-Step en fait des passages instrumentaux. keep : phrases demandées et
+    expressions du mélange ; une parenthèse qui en contient une n'est jamais retirée."""
+    kept = [k for k in (_folded_words(x) for x in keep if isinstance(x, str)) if k]
+
+    def par(m):
+        inner = m.group(0)
+        if any(k in _folded_words(inner) for k in kept):
+            return inner
+        return "" if _is_direction(inner) else inner
+
     lines = []
     for line in lyrics.replace("\r\n", "\n").replace("*", "").split("\n"):
         line = re.sub(r"(?<!\w)_+|_+(?!\w)", "", line)
@@ -230,8 +262,12 @@ def strip_directions(lyrics):
             lines.append(m.group(1))
             line = m.group(2)
         if not TAG_RE.match(line):
-            line = re.sub(r"\s*[(\[][^()\[\]]*[)\]]", lambda x: "" if DIRECTION_RE.search(x.group(0)) else x.group(0), line)
-            line = re.sub(r"\s+(?:[x×]\s*\d|\d\s*[x×])\s*$", "", line.rstrip())  # « La la la x2 »
+            line = re.sub(r"\((?:ch(?:œ|oe)urs?|backing vocals?|choir)\s*:\s*", "(", line, flags=re.I)
+            line = re.sub(r"\s*[(\[][^()\[\]]*[)\]]", par, line)
+            # Répétition en fin de ligne ou seule : « La la la x2 », « X2 », « ×2 », « 2x », « Bis ».
+            line = re.sub(r"(?:^|\s+)(?:[x×]\s*\d+|\d+\s*[x×])\s*$", "", line.rstrip(), flags=re.I)
+            if re.fullmatch(r"\s*bis\s*", line, re.I):
+                line = ""
             if (line.strip() or split) and not re.search(r"\w", line):
                 continue  # rien à chanter (ou reste vide d'une ligne « [Balise] (indication) »)
         lines.append(line)
@@ -246,10 +282,11 @@ def strip_directions(lyrics):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
-def parse(text):
+def parse(text, keep=()):
     """Extrait titre, description musicale et paroles de la réponse du LLM (tolérant).
     Facultatif : « EXPRESSIONS: a | b » (expressions du mélange) et un bloc « TRADUCTION: » après les paroles
-    (chanson en hébreu) ; clés « expressions » et « translation », absentes si vides."""
+    (chanson en hébreu) ; clés « expressions » et « translation », absentes si vides. keep : phrases demandées, jamais
+    retirées par strip_directions (les expressions annoncées non plus)."""
     text = text.replace("\r\n", "\n").strip()
     text = re.sub(r"^```[a-z]*\n|\n```$", "", text)
     # Markdown en tête de ligne (« **TITRE:** … », « ## PAROLES ») : retiré avant tout, sinon la ligne d'en-tête
@@ -272,18 +309,19 @@ def parse(text):
     if expr:
         lyrics = "\n".join(l for l in lyrics.split("\n") if not re.match(r"^\W*EXPRESSIONS?\W*:", l, re.I))
         translation = "\n".join(l for l in translation.split("\n") if not re.match(r"^\W*EXPRESSIONS?\W*:", l, re.I))
-    lyrics = strip_directions(re.sub(r"\*\*|__", "", lyrics))
     clean = lambda s: s.strip().strip("*« »\"'").strip()
+    expressions = [clean(x) for x in re.split(r"[|;]", expr.group(1))] if expr else []
+    expressions = [x for x in expressions if x and len(x) <= 60 and not re.fullmatch(r"(aucune?|none|-|néant)", x, re.I)]
+    keep = [*keep, *expressions]
+    lyrics = strip_directions(re.sub(r"\*\*|__", "", lyrics), keep)
     out = {
         "title": clean(title.group(1))[:80] if title else "",
         "caption": clean(music.group(1).replace("*", ""))[:300] if music else "",
         "lyrics": normalize_tags(lyrics),
     }
-    expressions = [clean(x) for x in re.split(r"[|;]", expr.group(1))] if expr else []
-    expressions = [x for x in expressions if x and len(x) <= 60 and not re.fullmatch(r"(aucune?|none|-|néant)", x, re.I)]
     if expressions:
         out["expressions"] = expressions[:6]
-    translation = normalize_tags(strip_directions(re.sub(r"\*\*|__", "", translation))).strip()
+    translation = normalize_tags(strip_directions(re.sub(r"\*\*|__", "", translation), keep)).strip()
     if translation:
         out["translation"] = translation[:4000]
     return out
@@ -345,7 +383,8 @@ class Ministral:
         # L'hébreu coûte environ deux fois plus de jetons, et la traduction française s'ajoute aux paroles.
         text, stats = self.generate(system, brief(p), temperature=temperature,
                                     max_new_tokens=1800 if language == "he" else 900)
-        r = parse(text)
+        r = parse(text, keep=[_phrase_for_song(x.strip(), language)[0] for x in (p.get("phrases") or [])
+                              if isinstance(x, str) and x.strip()])
         r["raw"] = text
         return r, stats
 
