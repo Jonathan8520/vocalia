@@ -820,6 +820,51 @@ test('paroles sur CPU (LYRICS_CPU) : session sans GPU, poids GGUF, file à part,
   assert.equal(est.lyrics, DEFAULT_ESTIMATES.lyrics);
 });
 
+test('musique sur CPU (SONG_CPU) : durées listées seulement, mêmes poids, file et estimation à part', async () => {
+  const { engine, kaggle, clock } = setup({ MAX_RUNNING: '1', SONG_CPU: ' courte ' });
+  const st0 = await engine.state();
+  assert.deepEqual(st0.songEstimates, { courte: DEFAULT_ESTIMATES['song:courte:cpu'], standard: DEFAULT_ESTIMATES['song:standard'] });
+  const gpuSong = await engine.createSong({ lyrics: 'Longue\nLa la la', duration: 'standard' });
+  const cpuSong = await engine.createSong({ lyrics: 'Courte\nLa la', duration: 'courte' });
+  await engine.generateSong(gpuSong.id);
+  await engine.generateSong(cpuSong.id);
+  const q = (st, id) => st.queue.find((e) => e.target === id);
+  const st1 = await engine.state();
+  assert.equal(q(st1, cpuSong.id).totalSeconds, DEFAULT_ESTIMATES['song:courte:cpu']);
+  assert.equal(q(st1, cpuSong.id).remainingSeconds, DEFAULT_ESTIMATES['song:courte:cpu'] + 60); // rien devant sur CPU
+  assert.equal(q(st1, gpuSong.id).totalSeconds, DEFAULT_ESTIMATES['song:standard']);
+
+  // GPU plein : la chanson courte part quand même, sur CPU, avec les poids d'ACE-Step et un délai de 3 h.
+  kaggle.pushErrors = [new Error('SaveKernel : Maximum batch GPU session count of 2 reached')];
+  await engine.tick();
+  assert.equal(kaggle.pushes.length, 1);
+  const cp = kaggle.pushes[0];
+  assert.equal(cp.slug, cpuSong.kernel);
+  assert.equal(cp.gpu, false);
+  assert.deepEqual(cp.kernelSources, ['vocalia-poids-chanson']);
+  assert.equal(cp.timeoutSeconds, 3 * 3600);
+  assert.equal(jobOf(cp).type, 'song');
+  assert.equal(jobOf(cp).engine, undefined); // le notebook voit seul qu'il n'a pas de GPU
+  await engine.tick(); // la session CPU ne prend pas la place GPU
+  assert.equal(kaggle.pushes.length, 2);
+  assert.equal(kaggle.pushes[1].gpu, true);
+
+  // Durée apprise sous sa propre clé.
+  clock.advance(1500);
+  kaggle.statuses[cpuSong.kernel] = { status: 'COMPLETE' };
+  kaggle.results[`${cpuSong.kernel}/1`] = { ok: true, outputs: { audio: 'chanson.mp3', size_bytes: 1234 }, meta: { duration_s: 60.5 }, qa: { candidates: [{ verdict: { pass: true }, intelligibility: { recall: 0.6 }, signal: { duration_s: 60.5 } }], chosen: 0 } };
+  await engine.tick();
+  assert.equal((await engine.get(cpuSong.id)).status, 'ready');
+  const est = await engine.estimates();
+  assert.notEqual(est['song:courte:cpu'], DEFAULT_ESTIMATES['song:courte:cpu']);
+  assert.equal(est['song:courte'], DEFAULT_ESTIMATES['song:courte']);
+  assert.equal((await engine.state()).songEstimates.courte, est['song:courte:cpu']);
+
+  // Réglage retiré : les nouvelles demandes repartent sur GPU.
+  engine.env.SONG_CPU = '';
+  assert.deepEqual((await engine.state()).songEstimates, { courte: DEFAULT_ESTIMATES['song:courte'], standard: DEFAULT_ESTIMATES['song:standard'] });
+});
+
 test('détection « plus de place » : sessions GPU et CPU', () => {
   assert.ok(isCapacityError(new Error('Maximum batch GPU session count of 2 reached')));
   assert.ok(isCapacityError(new Error('Maximum batch CPU session count of 5 reached')));

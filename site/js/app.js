@@ -13,6 +13,9 @@ let pollTimer = null;
 let lastFetch = 0;
 
 // ---------- Données ----------
+// Durée prévue de la musique (courte ou standard), dans la file qu'elle prendra (GPU, ou CPU avec SONG_CPU).
+const songEstimate = (duration) => state?.songEstimates?.[duration] || state?.estimates?.[`song:${duration}`] || 600;
+
 async function refresh(force = false) {
   if (!session.get()) return null;
   if (!force && state && Date.now() - lastFetch < 4000) return state;
@@ -428,7 +431,7 @@ function viewCreate() {
         ${row('Langue', langSummary(d.language, d.mix))}
         ${row('Paroles', d.mode === 'perso' ? 'les tiennes' : phraseCount(d) ? `écrites par Vocalia, avec ${phraseCount(d) > 1 ? `tes ${phraseCount(d)} phrases` : 'ta phrase'}` : 'écrites par Vocalia')}
       </dl></div>
-      <p class="muted small" style="margin-top:14px">${d.mode === 'perso' ? 'Ta chanson sera prête dans ' + minutes((state?.estimates?.[`song:${d.duration}`]) || 600) + '.' : 'Les paroles arrivent dans ' + minutes((state?.lyricsEstimate || state?.estimates?.lyrics || 300) + 60) + '. Tu pourras les lire et les changer avant de créer la musique.'}</p>
+      <p class="muted small" style="margin-top:14px">${d.mode === 'perso' ? 'Ta chanson sera prête dans ' + minutes(songEstimate(d.duration)) + '.' : 'Les paroles arrivent dans ' + minutes((state?.lyricsEstimate || state?.estimates?.lyrics || 300) + 60) + '. Tu pourras les lire et les changer avant de créer la musique.'}</p>
       <div class="wizard-nav">
         <button class="btn btn-ghost" data-act="prev" aria-label="Étape précédente">${icon('back')}</button>
         <button class="btn btn-main" data-act="go">${icon('sparkle')} ${d.mode === 'perso' ? 'Créer ma chanson' : 'Écrire mes paroles'}</button>
@@ -835,7 +838,7 @@ function viewSong(id, fromPoll = false) {
             <button class="btn btn-soft" data-act="new-lyrics">${icon('refresh')} D'autres paroles</button>
             <button class="btn btn-ghost" data-act="delete">${icon('trash')} Supprimer</button>
           </div>
-          <p class="muted small" style="text-align:center">La musique prendra ${minutes(state.estimates?.[`song:${c.request.duration}`] || 600)}.</p>
+          <p class="muted small" style="text-align:center">La musique prendra ${minutes(songEstimate(c.request.duration))}.</p>
         </div>`;
       render(html, key);
       const mark = () => { current.dirty = true; };

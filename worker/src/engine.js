@@ -23,6 +23,9 @@ export const DEFAULT_ESTIMATES = {
   'lyrics:cpu': 420,
   'song:courte': 480,
   'song:standard': 840, // 3 min, 2 candidates en lots successifs sur T4 (11 à 13 min attendues, à affiner par la mesure)
+  // Chansons sur CPU (SONG_CPU, D21) : session Kaggle sans GPU, démarrage immédiat (banc vocalia-dev-chanson-cpu).
+  'song:courte:cpu': 1800,
+  'song:standard:cpu': 4800,
   // Clip, formule de départ (gardée jusqu'à deux clips mesurés) : temps fixe + temps par minute de chanson
   // (3 min -> 4 h). clip:base sert aussi de temps fixe au modèle mesuré (meta.timings_model.fixe_s).
   'clip:base': 1200,
@@ -52,7 +55,7 @@ const rateKey = (schedule) => `clip:par_plan:${schedule}`;
 const rateCountKey = (schedule) => `clip:mesures:${schedule}`;
 
 // lyrics:cpu : jusqu'à 3 propositions de 9 min en hébreu (1 800 jetons à 3,4 jetons/s) et le chargement.
-const TIMEOUTS = { lyrics: 1800, 'lyrics:cpu': 3000, song: 3000, clip: 11.5 * 3600 };
+const TIMEOUTS = { lyrics: 1800, 'lyrics:cpu': 3000, song: 3000, 'song:cpu': 3 * 3600, clip: 11.5 * 3600 };
 export const MAX_DEADLINE_S = 9 * 3600; // une session de clip n'est jamais prévue au-delà de 9 h
 // Arrêt d'une session de clip : le notebook s'arrête de lui-même à deadline_s − MARGIN_S (clip.py, 20 min,
 // mesurés depuis son propre démarrage) et écrit sa sortie partielle ; Kaggle coupe à sessionTimeoutSeconds =
@@ -343,8 +346,13 @@ export class Engine {
     }
     return {
       creations, queue, quota: quota || null, quotaResetAt: quotaResetAt(quota, now), estimates: est, clipsReady,
-      // Durée prévue d'une demande de paroles dans la file qu'elle prendra (CPU ou GPU, LYRICS_CPU), pour le formulaire.
+      // Durée prévue d'une demande de paroles, et de la musique par durée, dans la file qu'elle prendra (CPU ou GPU,
+      // LYRICS_CPU et SONG_CPU), pour le formulaire.
       lyricsEstimate: est[this.lyricsOnCpu() ? 'lyrics:cpu' : 'lyrics'] || DEFAULT_ESTIMATES.lyrics,
+      songEstimates: Object.fromEntries(['courte', 'standard'].map((d) => {
+        const key = estimateKey({ kind: 'song', variant: d, gpu: !this.songOnCpu(d) });
+        return [d, est[key] || DEFAULT_ESTIMATES[key]];
+      })),
       clipPhases: this.clipPhases(), serverTime: now,
     };
   }
@@ -358,6 +366,12 @@ export class Engine {
   // Paroles écrites sur CPU (Ministral quantifié, llama.cpp ; D20) : LYRICS_CPU = "1". Sinon sur GPU (T4).
   lyricsOnCpu() {
     return String(this.env.LYRICS_CPU || '').trim() === '1';
+  }
+
+  // Musique sur CPU (ACE-Step en float32 sur une session Kaggle sans GPU ; D21) pour les durées listées dans
+  // SONG_CPU (« courte », « standard », séparées par des virgules ; vide : toutes sur GPU).
+  songOnCpu(duration) {
+    return String(this.env.SONG_CPU || '').split(',').map((d) => d.trim()).includes(duration || 'standard');
   }
 
   // Deux notebooks par clip (phase 1 « images », phase 2 « animation ») ; CLIP_PHASES = "1" : un seul (repli).
@@ -751,14 +765,16 @@ export class Engine {
   // (1,25 × reste + 2 h de réserve) ; opts.needS : durée prévue de cette session pour le garde-fou (sinon le reste
   // du clip) ; opts.createdAt : place dans la file (une phase 2 ou une suite garde la place du clip).
   async enqueue(kind, creation, params, kernelSources = [], opts = {}) {
-    // Paroles sur CPU (LYRICS_CPU = "1", D20) : session Kaggle sans GPU, qui démarre sans attendre une T4 (B5). Fixé
-    // à la demande : changer le réglage ne déplace pas une demande déjà en file.
-    const gpu = !(kind === 'lyrics' && this.lyricsOnCpu());
-    if (!gpu) params = { ...params, engine: 'ministral-cpu' };
+    // Paroles sur CPU (LYRICS_CPU = "1", D20) et musique sur CPU (SONG_CPU, D21) : session Kaggle sans GPU, qui
+    // démarre sans attendre une T4 (B5). Fixé à la demande : changer le réglage ne déplace pas une demande déjà en file.
+    // Le notebook de la chanson voit seul qu'il n'a pas de GPU (song.py) : mêmes paramètres.
+    const variant = params.duration || creation.duration || creation.request?.duration || 'standard';
+    const gpu = !(kind === 'lyrics' && this.lyricsOnCpu()) && !(kind === 'song' && this.songOnCpu(variant));
+    if (!gpu && kind === 'lyrics') params = { ...params, engine: 'ministral-cpu' };
     const job = {
       id: newId(12), kind, target: creation.id, status: 'pending', createdAt: opts.createdAt || this.now(), startedAt: null, runningAt: null,
       finishedAt: null, slug: opts.slug || creation.kernel, version: null, params, kernelSources, attempts: 0, lastStatus: null, error: null, gpu,
-      variant: params.duration || creation.duration || creation.request?.duration || 'standard', guard: !!opts.guard,
+      variant, guard: !!opts.guard,
       needS: opts.needS > 0 ? Math.round(opts.needS) : null,
     };
     if (kind === 'clip' && this.clipsReady()) await this.provisionalQuotaWait(job, creation);
@@ -1420,7 +1436,7 @@ const clipDurationS = (params) => (params && Number(params.songDurationS)) || (p
 const audioSources = (params) => (params.audio && params.audio.kind === 'kernel' && params.audio.kernel ? [params.audio.kernel] : []);
 const uniq = (list) => [...new Set(list.filter(Boolean))];
 const countOf = (v) => (Array.isArray(v) ? v.length : Number.isInteger(v) && v >= 0 ? v : null);
-const timeoutKey = (job) => (job.kind === 'lyrics' && !onGpu(job) ? 'lyrics:cpu' : job.kind);
+const timeoutKey = (job) => (job.kind !== 'clip' && !onGpu(job) ? `${job.kind}:cpu` : job.kind);
 const runLimitS = (job) => (job.kind === 'clip' ? Number(job.params && job.params.deadline_s) || TIMEOUTS.clip : TIMEOUTS[timeoutKey(job)]);
 const pushTimeout = (job) => (job.kind === 'clip' ? Math.min(TIMEOUTS.clip, runLimitS(job) + KAGGLE_TIMEOUT_MARGIN_S) : TIMEOUTS[timeoutKey(job)]);
 const sessionSeconds = (job, now) => Math.max(0, (now - (job.runningAt || job.startedAt || now)) / 1000);
@@ -1668,10 +1684,10 @@ export function cleanImportTitle(fileName) {
 
 export function estimateKey(job) {
   if (job.kind === 'lyrics') return onGpu(job) ? 'lyrics' : 'lyrics:cpu';
-  return `${job.kind}:${job.variant || 'standard'}`;
+  return `${job.kind}:${job.variant || 'standard'}${onGpu(job) ? '' : ':cpu'}`;
 }
 
-// Job sur GPU (tous, sauf les paroles demandées sur CPU ; jobs enregistrés avant D20 : sur GPU).
+// Job sur GPU (tous, sauf les paroles et les chansons demandées sur CPU ; jobs enregistrés avant D20 : sur GPU).
 export const onGpu = (job) => job.gpu !== false;
 
 export function titleFromLyrics(lyrics) {
