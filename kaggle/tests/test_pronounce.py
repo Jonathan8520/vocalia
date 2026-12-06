@@ -60,7 +60,7 @@ class TestFrenchUntouched(unittest.TestCase):
         self.assertEqual(changed_lines(song, to_singing(song, "fr", "he")), 0)
 
     def test_elisions_kept(self):
-        self.assertEqual(to_singing("Pour l'homme et d'Hanouka", "fr", "he"), "Pour l'homme et d'Ranouka")
+        self.assertEqual(to_singing("Pour l'homme et d'Hanouka", "fr", "he"), "Pour l'homme et d'Khanouka")
         self.assertEqual(to_singing("Pour l'homme et d'Hanouka", "fr", "he", het="'h"), "Pour l'homme et d'Hanouka")
 
     def test_other_languages_untouched(self):
@@ -81,39 +81,39 @@ class TestHebrewWords(unittest.TestCase):
     def test_medial_and_final_het(self):
         self.assertEqual(to_singing("On dit lé'haïm", "fr", "he", het="r"), "On dit léraïme")
         self.assertEqual(to_singing("On dit lé'haïm", "fr", "he", het="kh"), "On dit lékhaïme")
-        self.assertEqual(to_singing("Baroukh haba mon fils", "fr", "he"), "Barour haba mon fils")
-        self.assertEqual(to_singing("De Pourim à Pessa'h", "fr", "he"), "De Pourime à Pessar")
+        self.assertEqual(to_singing("Baroukh haba mon fils", "fr", "he"), "Baroukh haba mon fils")
+        self.assertEqual(to_singing("De Pourim à Pessa'h", "fr", "he"), "De Pourime à Pessakh")
         self.assertEqual(to_singing("'Hag saméa'h", "fr", "he", het="kh"), "Khag saméakh")
 
     def test_common_spellings(self):
         # Graphies courantes d'un mot du lexique (variantes, ou clé souple) : le ח est chanté.
         for w in ("Hanoukah", "Hanoukkah", "Hannouka", "Hanoucka", "Hanuka", "Chanoukka", "Khanouka", "Hanoukka"):
-            self.assertEqual(to_singing(f"Joyeux {w} à tous", "fr", "he"), "Joyeux Ranouka à tous", w)
-        self.assertEqual(to_singing("La Hanoukiah brille", "fr", "he"), "La Ranoukia brille")
-        self.assertEqual(to_singing("Joyeux Pesah", "fr", "he"), "Joyeux Pessar")
-        self.assertEqual(to_singing("Simhat Torah", "fr", "he"), "Simmrat Tora")
-        self.assertEqual(to_singing("Barouh haba", "fr", "he"), "Barour haba")
+            self.assertEqual(to_singing(f"Joyeux {w} à tous", "fr", "he"), "Joyeux Khanouka à tous", w)
+        self.assertEqual(to_singing("La Hanoukiah brille", "fr", "he"), "La Khanoukia brille")
+        self.assertEqual(to_singing("Joyeux Pesah", "fr", "he"), "Joyeux Pessakh")
+        self.assertEqual(to_singing("Simhat Torah", "fr", "he"), "Simmkhat Tora")
+        self.assertEqual(to_singing("Barouh haba", "fr", "he"), "Baroukh haba")
         self.assertEqual(to_singing("La Megila de Pourim", "fr", "he"), "La Méguila de Pourime")
         self.assertEqual(to_singing("Refuah shlemah, maman", "fr", "he"), "Réfoua chéléma, maman")
-        self.assertEqual(to_singing("Un peu de simha", "fr", ""), "Un peu de simmra")
+        self.assertEqual(to_singing("Un peu de simha", "fr", ""), "Un peu de simmkha")
         # saméa'h seul, après une fête écrite à la française ou à l'anglaise
-        self.assertEqual(to_singing("Hanouka sameah", "fr", "he"), "Ranouka saméar")
-        self.assertEqual(to_singing("Pessah sameah", "fr", "he"), "Pessar saméar")
-        self.assertEqual(to_singing("Chabbat sameah", "fr", "he"), "Chabbat saméar")
-        self.assertEqual(to_singing("Chanukah sameach", "fr", "he"), "Ranouka saméar")
+        self.assertEqual(to_singing("Hanouka sameah", "fr", "he"), "Khanouka saméakh")
+        self.assertEqual(to_singing("Pessah sameah", "fr", "he"), "Pessakh saméakh")
+        self.assertEqual(to_singing("Chabbat sameah", "fr", "he"), "Chabbat saméakh")
+        self.assertEqual(to_singing("Chanukah sameach", "fr", "he"), "Khanouka saméakh")
         self.assertEqual(to_singing("Hanouka sameah", "fr", "", het="kh"), "Khanouka saméakh")
 
     def test_plurals_sung_as_written(self):
         self.assertEqual(to_singing("Les soufganiyot et le sévivon des enfants", "fr", "he"),
                          "Les soufganiyot et le sévivone des enfants")
-        self.assertEqual(to_singing("Les matsot de Pessah", "fr", "he"), "Les matsot de Pessar")
+        self.assertEqual(to_singing("Les matsot de Pessah", "fr", "he"), "Les matsot de Pessakh")
         self.assertEqual(to_singing("Les matsot", "fr", "he", fin="toutes"), "Les matsote")
         self.assertEqual(to_singing("Une soufganiya", "fr", "he"), "Une soufganiya")
 
     def test_mute_e_out_of_lexicon(self):
         # Mots hébreux hors lexique (« 'h » interne) : le e muet français devient é.
-        for display, sung in (("Me'hila", "Mérila"), ("Ne'hama", "Nérama"), ("Re'hovot", "Rérovot"),
-                              ("Ye'hiel", "Yériel"), ("Le'hem", "Lérème")):
+        for display, sung in (("Me'hila", "Mékhila"), ("Ne'hama", "Nékhama"), ("Re'hovot", "Rékhovot"),
+                              ("Ye'hiel", "Yékhiel"), ("Le'hem", "Lékhème")):
             self.assertEqual(to_singing(f"Un {display} ici", "fr", "he"), f"Un {sung} ici", display)
 
     def test_french_reading_traps(self):
@@ -132,16 +132,16 @@ class TestHebrewWords(unittest.TestCase):
         self.assertEqual(to_singing("Siman tov", "fr", "he", fin="aucune"), "Siman tov")
         self.assertEqual(to_singing("Siman tov", "fr", "he"), "Simane tov")
         # « aucune » ne touche que les fins : le ח reste converti
-        self.assertEqual(to_singing("On dit lé'haïm", "fr", "he", fin="aucune"), "On dit léraïm")
+        self.assertEqual(to_singing("On dit lé'haïm", "fr", "he", fin="aucune"), "On dit lékhaïm")
 
     def test_variants_and_hebrew_script_input(self):
-        self.assertEqual(to_singing("L'chaim les amis", "fr", "he"), "Léraïme les amis")
-        self.assertEqual(to_singing("Joyeux חנוכה maman", "fr", ""), "Joyeux Ranouka maman")
+        self.assertEqual(to_singing("L'chaim les amis", "fr", "he"), "Lékhaïme les amis")
+        self.assertEqual(to_singing("Joyeux חנוכה maman", "fr", ""), "Joyeux Khanouka maman")
         self.assertEqual(to_singing("Joyeux Khanouka maman", "fr", "", het="'h"), "Joyeux 'Hanouka maman")
         self.assertEqual(to_singing("'Hag saméa'h, lé'haïm", "fr", "he", het=HET_HEBREW), "חג שמח, לחיים")
 
     def test_case_kept(self):
-        self.assertEqual(to_singing("'hanouka et 'Hanouka", "fr", "he"), "ranouka et Ranouka")
+        self.assertEqual(to_singing("'hanouka et 'Hanouka", "fr", "he"), "khanouka et Khanouka")
 
     def test_glottal_and_hyphens(self):
         self.assertEqual(to_singing("Ma'oz Tsour, chantons", "fr", "he"), "Ma-oz Tsour, chantons")
@@ -152,26 +152,26 @@ class TestHebrewWords(unittest.TestCase):
 
     def test_lexicon_word_triggers_without_mix(self):
         # Un mot du lexique suffit (la mère a écrit « 'Hanouka » sans cocher le mélange).
-        self.assertEqual(to_singing("Joyeux 'Hanouka maman", "fr", ""), "Joyeux Ranouka maman")
-        self.assertEqual(to_singing("La sim'ha dans nos cœurs", "fr", ""), "La simmra dans nos cœurs")
+        self.assertEqual(to_singing("Joyeux 'Hanouka maman", "fr", ""), "Joyeux Khanouka maman")
+        self.assertEqual(to_singing("La sim'ha dans nos cœurs", "fr", ""), "La simmkha dans nos cœurs")
 
     def test_generic_rules_need_context(self):
         # Hors lexique : « 'H » initial ou « kh » seulement s'il y a de l'hébreu dans la chanson.
         line = "Un 'hotam doré et des brakhot"
         self.assertEqual(to_singing(line, "fr", ""), line)
-        self.assertEqual(to_singing(line, "fr", "he"), "Un rotamme doré et des brarot")
+        self.assertEqual(to_singing(line, "fr", "he"), "Un khotamme doré et des brakhot")
         self.assertEqual(to_singing(line + "\nJoyeux 'Hanouka", "fr", ""),
-                         "Un rotamme doré et des brarot\nJoyeux Ranouka")
+                         "Un khotamme doré et des brakhot\nJoyeux Khanouka")
         # mot du lexique (« 'Hala », la brioche du chabbat) : converti même sans mélange
-        self.assertEqual(to_singing("Une 'hala dorée", "fr", ""), "Une rala dorée")
+        self.assertEqual(to_singing("Une 'hala dorée", "fr", ""), "Une khala dorée")
         # « 'h » à l'intérieur d'un mot (après deux lettres) : toujours de l'hébreu
-        self.assertEqual(to_singing("Un ma'hzor ancien", "fr", ""), "Un marzor ancien")
+        self.assertEqual(to_singing("Un ma'hzor ancien", "fr", ""), "Un makhzor ancien")
 
     def test_imposed_phrases(self):
         # Les phrases imposées passent par la même couche et donnent le contexte hébreu.
-        self.assertEqual(to_singing("Ce soir, lé'haïm !", "fr", "", phrases=["lé'haïm"]), "Ce soir, léraïme !")
-        self.assertEqual(to_singing("Un 'hotam doré", "fr", "", phrases=["'Hag saméa'h"]), "Un rotamme doré")
-        self.assertEqual(to_singing("Un 'hotam doré", "fr", "", phrases=["חג שמח"]), "Un rotamme doré")
+        self.assertEqual(to_singing("Ce soir, lé'haïm !", "fr", "", phrases=["lé'haïm"]), "Ce soir, lékhaïme !")
+        self.assertEqual(to_singing("Un 'hotam doré", "fr", "", phrases=["'Hag saméa'h"]), "Un khotamme doré")
+        self.assertEqual(to_singing("Un 'hotam doré", "fr", "", phrases=["חג שמח"]), "Un khotamme doré")
         self.assertEqual(to_singing("Un 'hotam doré", "fr", "", phrases=["Bon anniversaire"]), "Un 'hotam doré")
         self.assertTrue(hebrew_context("Bonne fête", "", ["חג שמח"]))
         self.assertFalse(hebrew_context("Bonne fête", "", ["Bonne fête maman"]))
@@ -189,7 +189,7 @@ class TestHebrewWords(unittest.TestCase):
                 self.assertEqual(len(a.split()), len(b.split()), (a, b))
         self.assertEqual(changed_lines(SONG, sung), 4)
         crlf = "[Verse]\r\nJoyeux 'Hanouka\r\n"
-        self.assertEqual(to_singing(crlf, "fr", "he"), "[Verse]\r\nJoyeux Ranouka\r\n")
+        self.assertEqual(to_singing(crlf, "fr", "he"), "[Verse]\r\nJoyeux Khanouka\r\n")
         self.assertEqual(to_singing("", "fr", "he"), "")
 
     def test_soft_key(self):

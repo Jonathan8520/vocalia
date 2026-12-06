@@ -5,7 +5,7 @@ Pourquoi : dans une chanson en français (vocal_language « fr »), ACE-Step lit
 enregistrées gardent la graphie usuelle ('Hanouka, Pessa'h, lé'haïm, Baroukh, 'hag saméa'h) ; seul le texte chanté
 change, et seulement dans les mots hébreux :
 - le son [χ] (ח, et כ/ך sans dagesh), écrit « 'h » ou « kh », prend la graphie `het` : paramètre du job
-  (pron.het), DEFAULT_HET par défaut, à confirmer par le banc d'essai pron_bench ;
+  (pron.het), DEFAULT_HET (« kh ») par défaut, choisi par le banc d'essai pron_bench (D18) ;
 - les pièges de la lecture française sont corrigés : u -> ou, sh -> ch, g dur devant e/i -> gu, s entre voyelles
   -> ss, e muet -> é (Me'hila -> Mé...ila, Le'hem -> Lé...ème), apostrophe (ע/א) -> trait d'union, nasales
   (Pourim -> Pourime, Chalom -> Chalomme, Siman -> Simane), -er final (Séder -> Sédère), e fermé devant la consonne
@@ -33,7 +33,7 @@ import re
 import unicodedata
 from functools import lru_cache
 
-DEFAULT_HET = "r"   # provisoire (voir docs/DECISIONS.md et le banc pron_bench) : [ʁ], assourdi en [χ] en fin de phrase
+DEFAULT_HET = "kh"  # choisi par le banc pron_bench (docs/DECISIONS.md, D18) ; « r » mesuré moins bon que le témoin
 DEFAULT_FIN = "standard"
 FINS = ("aucune", "standard", "toutes")
 HET_HEBREW = "ח"    # variante du banc : expression entière en alphabet hébreu

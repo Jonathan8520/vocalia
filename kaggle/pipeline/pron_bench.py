@@ -27,8 +27,8 @@ Mesures (Whisper large-v3-turbo, déjà chargé pour les contrôles) :
 Sorties (privées, dans la sortie du notebook, jamais dans le dépôt) : pron_bench/*.mp3, pron_bench/extraits/*.wav,
 pron_bench/ecoute.csv (avec les variantes), pron_bench/ecoute_aveugle.csv + aveugle/*.wav (ordre mélangé, variantes
 cachées ; la clé est dans aveugle_cle.csv) et result.json (meta.pron_bench). verdict() ne fait qu'une proposition
-(a_confirmer_a_l_oreille) : DEFAULT_HET ne change qu'après écoute par Jonathan, décision dans docs/DECISIONS.md et
-mesures dans docs/RESULTS.md. Paroles de test génériques : rien de personnel.
+(a_confirmer_a_l_oreille) : la décision et sa justification sont dans docs/DECISIONS.md (D18, « kh » choisi le
+2026-12-06 : comparaison appariée avec « r »), les mesures dans docs/RESULTS.md. Paroles de test génériques : rien de personnel.
 
 Paramètres (tous facultatifs) : variants (graphies du ח), fins, seeds ([11, 23]), duration (48), bpm (100),
 keyscale ("G major"), positive_control (true), thinking (true : comme en production), cot_caption (false : légende

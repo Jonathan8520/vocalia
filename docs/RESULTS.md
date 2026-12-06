@@ -14,6 +14,7 @@ Toutes les exécutions sont en mode batch (nouvelle version qui s'arrête à la 
 | 2026-12-06 | vocalia-dev-video (v3) | T4 x2 | 2 071 s (02:08 → 02:43 UTC) | ~0,58 h | M3 : 3 images clés FLUX.2 klein, 1 plan Wan 2.2 seul, puis 2 plans en parallèle (un par T4) | **OK** : 3 plans de 5 s en 832×480, 81 images à 16 i/s, aucun noir ni figé (voir « M3 » ci-dessous) |
 | 2026-12-06 | vocalia-c-… (paroles, lancé par le Worker déployé) | T4 x2 | ~5 min de la demande aux paroles prêtes (01:34 → 01:39 UTC, démarrage compris) | ~0,07 h | M6 : paroles par Ministral, chanson courte avec quelques mots d'hébreu | OK ; en-tête en markdown resté dans les paroles, corrigé (voir ci-dessous) |
 | 2026-12-06 | vocalia-c-… (musique, même notebook, version 2) | T4 x2 | 365 s de session ; ~8 min du clic « Créer la musique » à « prête » sur le site | ~0,1 h | M1 + M6 : chanson de 60 s de bout en bout depuis le site | **OK** : contrôles réussis, rappel Whisper 0,93, paroles synchronisées (confiance 0,83) |
+| 2026-12-06 | vocalia-dev-pron (v1) | T4 x2 | 969 s (file d'attente : 3 h 05, de 02:43 à 05:48 UTC) | ~0,27 h | Banc `pron_bench` : graphie chantée du ח, 9 chansons de 48 s | **OK** : « kh » retenu (D18), voir « Prononciation du ח » ci-dessous |
 
 ## M1 : premier essai de chanson sur T4 (2026-12-06)
 
@@ -40,6 +41,47 @@ Chanson de test (description générique : Hanouka, petits-enfants, « quelques 
 - **Prononciation** : couche active (graphie provisoire du ח : « r », 3 vers changés) : « 'Hag 'Hanouka saméa'h » chanté « Rag Ranouka saméar ». Whisper entend « A granoutin sa méa », « Ragrin… » : le son de gorge est présent, pas « Anouka ». Le banc `pron_bench` tranchera entre les graphies ; **Jonathan doit écouter**.
 - **Paroles synchronisées** : 12 vers datés sur 16 chantables (couverture 0,75, précision 0,73, confiance 0,83). Sur le site en ligne (Playwright, Pixel 7) : toucher le vers n = 5 (t = 21,9 s) relance la lecture à 22,1 s et l'allume ; vers n = 11 (t = 42,1 s) : 43,1 s. Zéro erreur dans la console. Lecture et téléchargement par le relais signé du Worker : OK.
 - Restent à affiner : la description musicale garde une partie en français quand Ministral écrit la ligne MUSIQUE en français (sans effet visible ici) ; `bpm` et `keyscale` ne sont pas remontés du LM d'ACE-Step.
+
+## Prononciation du ח : banc `pron_bench` (2026-12-06)
+
+Notebook `vocalia-dev-pron` (v1), T4 x2, poids du cache `vocalia-poids-chanson`.
+- **Protocole** :
+  - même chanson de test générique sur Hanouka ;
+  - même légende, tempo 100, sol majeur, même graine (11) ;
+  - seules les paroles chantées changent ;
+  - 48 s par chanson ;
+  - contrôles positifs : la chanson entièrement en hébreu, en alphabet hébreu puis romanisée.
+- **Juges** : Whisper large-v3-turbo, par décodage forcé sur l'extrait de chaque mot (ח contre ר, ק, א, ה), en hébreu et en français. On lit l'écart apparié de log-vraisemblance de ח sur les mêmes mots.
+
+| Graphie chantée | Whisper en français entend | ח en 1re place (juge hébreu) | Écart apparié contre « r » (juge hébreu) | Contre « r » (juge français) | Rappel Whisper de la chanson |
+|---|---|---|---|---|---|
+| « 'h » (témoin) | « Hanouka », « Haksa mea » | 87 % | non apparié (n'existe que pour les variantes) | non apparié | 0,55 et 0,67 (2 graines) |
+| « r » (ancien défaut) | « Ranuka », « Raksamea » | 33 % | référence | référence | 0,48 |
+| **« kh » (retenu)** | « Kranouka », « Raksamia » | **100 %** | **+4,93 (IC95 3,55 à 6,39), 6 sur 6** | **+2,54 (0,72 à 3,66)** | **0,64** |
+| « ch » | « Chanukah », « Chaque samehash » | 100 % (mais [ʃ] n'est pas un candidat) | +3,01 (1,09 à 4,70) | +3,76 (1,42 à 5,91) | 0,54 |
+| « ח » (alphabet hébreu) | « Chanukah », « Chak shemeyah » | 89 % | +4,93 (3,78 à 6,41) | +1,89 (−0,63 à 4,44) | 0,60 |
+
+- **Contrôles positifs** : la mesure reconnaît un vrai ח chanté. ח arrive en 1re place pour 89 % des mots de la chanson en alphabet hébreu et pour 100 % de la version romanisée. Transcription de la version en alphabet hébreu : rappel 0,74.
+- **Autres comparaisons de « kh »** :
+  - contre « ch » : +1,92 (0,53 à 3,38) pour le juge hébreu, et « kh » est moins proche de [k] (+2,31) ;
+  - contre « ח » : +1,76 (−0,33 à 4,01), écart non significatif.
+  - Le banc proposait « ח » par 0,001 d'écart. « kh » est retenu : meilleur ou à égalité partout, et applicable à tout « 'h » (D18).
+- **Temps** :
+  - installation 64 s ;
+  - chargement des modèles 112 s ;
+  - une chanson de 48 s : 62 à 88 s, raisonnement du LM compris ;
+  - mesures Whisper de 11 à 45 s par chanson ;
+  - total 969 s.
+  - Diffusion seule : 3,8 s pour 48 s (0,47 s par étape).
+  - VRAM : 12,1 Go alloués avant le décodage VAE, décodage par tuiles déclenché (2,3 Go libres).
+- **Paroles synchronisées sur de vrais chants** :
+  - mots horodatés en ~11 s par chanson de 48 s ;
+  - confiance de 0,79 à 0,95, publiée pour 9 chansons sur 10 ;
+  - non publiée pour la version hébraïque romanisée (confiance 0,59), Whisper y ayant halluciné « תודה רבה » en boucle.
+- **À écouter par Jonathan** (facultatif) :
+  - sortie du notebook `vocalia-dev-pron` sur le compte Kaggle de la mère ;
+  - `pron_bench/ecoute_aveugle.csv` et `aveugle/*.wav` (ordre mélangé, clé dans `aveugle_cle.csv`).
+  - Pour changer de graphie sans toucher au code : `PRON_HET` dans `worker/wrangler.toml` (D18).
 
 ## M3 : un plan vidéo, puis deux en parallèle (2026-12-06)
 
@@ -134,6 +176,7 @@ Chaque cache est la sortie d'un notebook sans GPU, montée ensuite en entrée (`
   - M2 : le banc Ministral est fait et Ministral écrit les paroles en production ; les bancs de comparaison (LM d'ACE-Step, Qwen3 pour l'hébreu) attendent une T4.
   - M4 : le pipeline de clip est écrit et testé sur CPU ; le premier clip de 30 s attend une T4.
   - M8 : historique git vérifié, README mis à jour.
+- **Prononciation du ח** : le banc `pron_bench` a tranché pour la graphie chantée « kh » (D18) ; « r », la valeur provisoire, était la pire. Écoute de Jonathan facultative.
 - **Mesures clés** :
   - paroles en ~5 min et chanson courte en ~8 min, démarrage compris, une fois la machine obtenue ;
   - un plan animé de 5 s en 849 s, deux en parallèle en 823 s ;
@@ -143,7 +186,6 @@ Chaque cache est la sortie d'un notebook sans GPU, montée ensuite en entrée (`
 - **Problèmes ouverts** :
   - attentes de 3 à 4 h avant qu'une T4 démarre (B5) ;
   - session fantôme (B4) ;
-  - graphie du ח à trancher à l'écoute (banc `pron_bench`) ;
   - chanson standard de 3 min pas encore mesurée de bout en bout.
 - **Prochaine étape** :
   1. analyser le clip M4 (contrôles, planches de vignettes, temps) ;
