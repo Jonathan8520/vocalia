@@ -789,10 +789,12 @@ view.addEventListener('error', (e) => {
 
 // ---------- Page d'une chanson ----------
 // Traduction française écrite par le parolier pour une chanson chantée en hébreu : pour comprendre ce qui est chanté.
+// Jury à l'aveugle du 2026-12-06 (docs/RESULTS.md) : l'hébreu écrit par l'IA a des fautes et la traduction l'embellit
+// parfois ; on le dit simplement, avec le conseil de faire relire.
 function translationHtml(c, heading = 'h2') {
   if (!c.translation) return '';
   return `<${heading}${heading === 'h2' ? ' style="margin-top:30px"' : ''}>Ce que ça veut dire</${heading}>
-    <p class="muted small">La traduction en français de ${c.status === 'ready' ? 'ta chanson' : 'ces paroles'}.</p>
+    <p class="muted small">La traduction en français de ${c.status === 'ready' ? 'ta chanson' : 'ces paroles'}. Elle peut être approximative, et l'hébreu peut contenir des fautes&nbsp;: si tu peux, fais relire les paroles par quelqu'un qui parle hébreu avant d'offrir la chanson.</p>
     <div class="lyrics-sheet translation" dir="ltr" lang="fr">${lyricsHtml(c.translation)}</div>`;
 }
 
@@ -1442,6 +1444,7 @@ function viewHelp(_, fromPoll = false) {
         <details><summary>Faire un clip avec ma propre chanson</summary><p>Dans «&nbsp;Créer&nbsp;», touche «&nbsp;Tu as déjà une chanson&nbsp;?&nbsp;», choisis ton fichier MP3 sur le téléphone, puis le style des images. Si tu as les paroles, colle-les dans «&nbsp;Les paroles, si tu les as&nbsp;»&nbsp;: le clip pourra les afficher au bon moment. La chanson est envoyée dans ton espace privé et le clip arrive quelques heures plus tard.</p></details>
         <details><summary>Chanter en hébreu ou mélanger les langues</summary>
           <p>À l'étape «&nbsp;Qui chante&nbsp;?&nbsp;», touche «&nbsp;Langue de la chanson&nbsp;». Tu peux faire chanter toute la chanson en hébreu, ou bien garder le français et glisser juste quelques mots d'une autre langue.</p>
+          <p>Une chanson entièrement en hébreu reste un essai&nbsp;: Vocalia écrit l'hébreu moins bien que le français, et sa traduction peut être approximative. Fais relire les paroles par quelqu'un qui parle hébreu avant d'offrir la chanson. Les quelques mots d'hébreu glissés dans une chanson française, eux, viennent d'une liste vérifiée.</p>
           <p>Le plus simple&nbsp;: écris-le dans ta description, par exemple «&nbsp;une chanson sur Hanouka avec quelques mots d'hébreu&nbsp;». La chanson reste en français, avec quelques petites expressions (trois au plus) choisies selon le thème («&nbsp;'Hag 'Hanouka saméa'h&nbsp;» pour Hanouka, «&nbsp;Chana tova&nbsp;» pour Roch Hachana, «&nbsp;Mazal tov&nbsp;» pour un mariage…).</p>
           <p>Vocalia te propose aussi des idées d'expressions, avec leur sens&nbsp;: touche celles qui te plaisent, elles s'ajoutent aux phrases que tu aimerais entendre. Dans les paroles, les mots hébreux gardent leur écriture habituelle ('Hanouka, lé'haïm)&nbsp;; Vocalia explique à la voix comment les prononcer, avec le «&nbsp;'h&nbsp;» qui vient de la gorge.</p>
           <p>C'est tout nouveau&nbsp;: écoute bien le résultat. Si un mot n'est pas bien prononcé, crée une nouvelle chanson ou préviens Jonathan.</p></details>
