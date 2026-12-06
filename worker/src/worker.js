@@ -2,7 +2,7 @@
 import { bearer, checkMedia, checkToken, issueToken, signMedia, verifyPassword } from './auth.js';
 import { Kaggle } from './kaggle.js';
 import { IMPORT_MAX_BYTES, IMPORT_TYPES } from './engine.js';
-import { json, newId } from './util.js';
+import { contentDisposition, json, newId } from './util.js';
 
 export { Hub } from './hub.js';
 export { Files } from './files.js';
@@ -53,20 +53,16 @@ async function withMedia(env, base, c) {
   return out;
 }
 
+// fallback : nom du fichier téléchargé quand le titre ne donne rien de lisible (vide, emojis seuls...).
 const MEDIA = {
   audio: { field: 'audio', type: 'audio/mpeg', ext: 'mp3' },
-  'audio-dl': { field: 'audio', type: 'audio/mpeg', ext: 'mp3', download: true },
+  'audio-dl': { field: 'audio', type: 'audio/mpeg', ext: 'mp3', download: true, fallback: 'Vocalia-chanson' },
   video: { field: 'video', type: 'video/mp4', ext: 'mp4' },
-  'video-dl': { field: 'video', type: 'video/mp4', ext: 'mp4', download: true },
+  'video-dl': { field: 'video', type: 'video/mp4', ext: 'mp4', download: true, fallback: 'Vocalia-clip' },
   poster: { field: 'video', type: 'image/jpeg', ext: 'jpg', poster: true },
 };
 
 const urlCache = new Map(); // URL signées Kaggle, valables un moment : évite un appel d'API par requête Range
-
-function fileName(title, ext) {
-  const base = String(title || 'vocalia').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9 _-]+/g, '').trim().replace(/\s+/g, '-').slice(0, 60);
-  return `${base || 'vocalia'}.${ext}`;
-}
 
 async function media(request, env, id, kind, params) {
   const spec = MEDIA[kind];
@@ -81,8 +77,7 @@ async function media(request, env, id, kind, params) {
     h.set('cache-control', 'private, max-age=3600');
     if (spec.download) {
       const ext = (item.file.match(/\.([a-z0-9]{2,4})$/i) || [null, spec.ext])[1].toLowerCase();
-      const name = fileName(c.title, ext);
-      h.set('content-disposition', `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+      h.set('content-disposition', contentDisposition(c.title, ext, spec.fallback));
     }
     return new Response(up.body, { status: up.status, headers: h });
   }
@@ -112,10 +107,7 @@ async function media(request, env, id, kind, params) {
   }
   if (!h.has('accept-ranges')) h.set('accept-ranges', 'bytes');
   h.set('cache-control', 'private, max-age=3600');
-  if (spec.download) {
-    const name = fileName(c.title, spec.ext);
-    h.set('content-disposition', `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`);
-  }
+  if (spec.download) h.set('content-disposition', contentDisposition(c.title, spec.ext, spec.fallback));
   return new Response(up.body, { status: up.status, headers: h });
 }
 

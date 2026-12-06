@@ -1,0 +1,2757 @@
+{
+ "version": 1,
+ "description": "Lexique hébreu de Vocalia : affichage à la française, texte chanté par ACE-Step paramétré par la graphie du son [χ] (pron.het), alphabet hébreu et sens.",
+ "het": {
+  "defaut_provisoire": "r",
+  "candidats_banc": [
+   "'h",
+   "kh",
+   "r",
+   "ch",
+   "ח"
+  ],
+  "explication": "{H}/{h} dans « chant » = son [χ] (ח, et כ/ך sans dagesh). render(chant, het) : {H} -> het avec majuscule, {h} -> het. het = 'ח' : expression entière en alphabet hébreu (champ he)."
+ },
+ "fin": {
+  "defaut": "standard",
+  "valeurs": [
+   "aucune",
+   "standard",
+   "toutes"
+  ],
+  "explication": "« chant » = règles « standard » (nasales, -er, e fermé final) ; « chant_toutes » = standard + consonnes finales muettes (t, d, z, ts suivis d'un e ; s doublé). « aucune » : seulement le son [χ] et les graphies (u, sh, g, s)."
+ },
+ "themes": {
+  "hanouka": {
+   "nom": "Hanouka",
+   "titre": "pour Hanouka",
+   "mots_cles": [
+    "hanouk",
+    "hanouc",
+    "hanuk",
+    "chanuk",
+    "khanouk",
+    "fete des lumieres",
+    "hanoukia",
+    "sevivon",
+    "soufgani",
+    "latkes",
+    "bougies de hanouka",
+    "hannouk",
+    "channuk",
+    "chanouk"
+   ]
+  },
+  "pessah": {
+   "nom": "Pessa'h",
+   "titre": "pour Pessa'h",
+   "mots_cles": [
+    "pessah",
+    "pessa'h",
+    "pesach",
+    "paque juive",
+    "seder",
+    "matsa",
+    "haggada",
+    "pessach",
+    "pesah"
+   ]
+  },
+  "roch_hachana": {
+   "nom": "Roch Hachana",
+   "titre": "pour Roch Hachana",
+   "mots_cles": [
+    "roch hachana",
+    "rosh hashana",
+    "nouvel an juif",
+    "chana tova",
+    "pomme et miel",
+    "chofar"
+   ]
+  },
+  "kippour": {
+   "nom": "Yom Kippour",
+   "titre": "pour Yom Kippour",
+   "mots_cles": [
+    "kippour",
+    "kipour",
+    "grand pardon"
+   ]
+  },
+  "souccot": {
+   "nom": "Souccot",
+   "titre": "pour Souccot",
+   "mots_cles": [
+    "souccot",
+    "soukot",
+    "sukkot",
+    "soucca",
+    "simhat tora",
+    "sim'hat tora",
+    "soukkot"
+   ]
+  },
+  "pourim": {
+   "nom": "Pourim",
+   "titre": "pour Pourim",
+   "mots_cles": [
+    "pourim",
+    "purim",
+    "meguila"
+   ]
+  },
+  "chabbat": {
+   "nom": "Chabbat",
+   "titre": "pour Chabbat",
+   "mots_cles": [
+    "chabbat",
+    "shabbat",
+    "shabbos",
+    "challah"
+   ]
+  },
+  "tou_bichvat": {
+   "nom": "Tou Bichvat",
+   "titre": "pour Tou Bichvat",
+   "mots_cles": [
+    "tou bichvat",
+    "tu bishvat",
+    "nouvel an des arbres",
+    "ilanot"
+   ]
+  },
+  "chavouot": {
+   "nom": "Chavouot",
+   "titre": "pour Chavouot",
+   "mots_cles": [
+    "chavouot",
+    "shavuot"
+   ]
+  },
+  "lag_baomer": {
+   "nom": "Lag Baomer",
+   "titre": "pour Lag Baomer",
+   "mots_cles": [
+    "lag baomer",
+    "lag ba'omer"
+   ]
+  },
+  "bar_mitsva": {
+   "nom": "Bar ou bat mitsva",
+   "titre": "pour une bar ou bat mitsva",
+   "mots_cles": [
+    "bar mitsva",
+    "bat mitsva",
+    "bar-mitsva",
+    "bat-mitsva",
+    "bar mitzvah",
+    "bat mitzvah",
+    "barmitsva",
+    "batmitsva",
+    "mitsva",
+    "mitzva"
+   ]
+  },
+  "naissance": {
+   "nom": "Naissance",
+   "titre": "pour une naissance",
+   "mots_cles": [
+    "naissance",
+    "bebe",
+    "nouveau-ne",
+    "simhat bat",
+    "brit mila",
+    "brith",
+    "naitre",
+    "nouveau ne",
+    "nouvelle-nee",
+    "nouvelle nee"
+   ]
+  },
+  "mariage": {
+   "nom": "Mariage",
+   "titre": "pour un mariage",
+   "mots_cles": [
+    "mariage",
+    "maries",
+    "noces",
+    "houppa",
+    "fianc",
+    "mariee",
+    "se marie",
+    "se marient",
+    "marier",
+    "epouser",
+    "epousent"
+   ]
+  }
+ },
+ "entrees": [
+  {
+   "affichage": "'Hanouka",
+   "he": "חנוכה",
+   "sens": "Hanouka, la fête des lumières (huit soirs, fin novembre ou décembre)",
+   "themes": [
+    "hanouka",
+    "fete"
+   ],
+   "variantes": [
+    "Hanouka",
+    "Hanoukka",
+    "Hanoucca",
+    "'Hanoucca",
+    "Khanouka",
+    "Chanukah",
+    "Hanukkah",
+    "Hanukah",
+    "Chanoukah",
+    "Hanoukah",
+    "Hanoukkah",
+    "Hannouka",
+    "Hanoucka",
+    "Hanuka",
+    "Chanoukka",
+    "Chanouka"
+   ],
+   "seul": true,
+   "chant": "{H}anouka",
+   "chant_toutes": "{H}anouka",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Khanouka",
+    "r": "Ranouka",
+    "ch": "Chanouka"
+   }
+  },
+  {
+   "affichage": "'Hag 'Hanouka saméa'h",
+   "he": "חג חנוכה שמח",
+   "sens": "joyeuse fête de Hanouka !",
+   "themes": [
+    "hanouka",
+    "fete"
+   ],
+   "variantes": [
+    "Hag Hanouka saméa'h",
+    "Chag Chanukah sameach",
+    "Hag Hanoukka saméa'h"
+   ],
+   "seul": true,
+   "chant": "{H}ag {H}anouka saméa{h}",
+   "chant_toutes": "{H}ag {H}anouka saméa{h}",
+   "son_kh": [
+    "initial",
+    "initial",
+    "final"
+   ],
+   "exemples": {
+    "kh": "Khag Khanouka saméakh",
+    "r": "Rag Ranouka saméar",
+    "ch": "Chag Chanouka saméach"
+   }
+  },
+  {
+   "affichage": "'Hag ha-Ourim",
+   "he": "חג האורים",
+   "sens": "la fête des lumières (autre nom de Hanouka)",
+   "themes": [
+    "hanouka"
+   ],
+   "variantes": [
+    "Hag haOurim",
+    "Chag haUrim"
+   ],
+   "seul": true,
+   "chant": "{H}ag ha-Ourime",
+   "chant_toutes": "{H}ag ha-Ourime",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Khag ha-Ourime",
+    "r": "Rag ha-Ourime",
+    "ch": "Chag ha-Ourime"
+   }
+  },
+  {
+   "affichage": "'Hanoukia",
+   "he": "חנוכייה",
+   "sens": "le chandelier à neuf branches de Hanouka",
+   "themes": [
+    "hanouka"
+   ],
+   "variantes": [
+    "Hanoukia",
+    "Hanoukkia",
+    "Hanoukiya",
+    "Chanukiah",
+    "Hanukkiah",
+    "Hanoukiah",
+    "Hanoukkiah"
+   ],
+   "seul": true,
+   "chant": "{H}anoukia",
+   "chant_toutes": "{H}anoukia",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Khanoukia",
+    "r": "Ranoukia",
+    "ch": "Chanoukia"
+   }
+  },
+  {
+   "affichage": "Chamach",
+   "he": "שמש",
+   "sens": "la bougie « serviteur » qui sert à allumer les autres",
+   "themes": [
+    "hanouka"
+   ],
+   "variantes": [
+    "Shamash"
+   ],
+   "seul": true,
+   "chant": "Chamach",
+   "chant_toutes": "Chamach",
+   "exemples": {
+    "kh": "Chamach",
+    "r": "Chamach",
+    "ch": "Chamach"
+   }
+  },
+  {
+   "affichage": "Sévivon",
+   "he": "סביבון",
+   "sens": "la toupie de Hanouka",
+   "themes": [
+    "hanouka",
+    "enfant"
+   ],
+   "variantes": [
+    "Sevivon",
+    "Svivon"
+   ],
+   "seul": true,
+   "chant": "Sévivone",
+   "chant_toutes": "Sévivone",
+   "exemples": {
+    "kh": "Sévivone",
+    "r": "Sévivone",
+    "ch": "Sévivone"
+   }
+  },
+  {
+   "affichage": "Nès gadol haya cham",
+   "he": "נס גדול היה שם",
+   "sens": "un grand miracle a eu lieu là-bas (les lettres de la toupie)",
+   "themes": [
+    "hanouka"
+   ],
+   "variantes": [
+    "Nes gadol haya sham",
+    "Ness gadol haya cham"
+   ],
+   "seul": true,
+   "chant": "Nès gadol haya chamme",
+   "chant_toutes": "Nèss gadol haya chamme",
+   "exemples": {
+    "kh": "Nès gadol haya chamme",
+    "r": "Nès gadol haya chamme",
+    "ch": "Nès gadol haya chamme"
+   }
+  },
+  {
+   "affichage": "Nès gadol haya po",
+   "he": "נס גדול היה פה",
+   "sens": "un grand miracle a eu lieu ici (la toupie en Israël)",
+   "themes": [
+    "hanouka"
+   ],
+   "variantes": [
+    "Nes gadol haya po"
+   ],
+   "seul": true,
+   "chant": "Nès gadol haya po",
+   "chant_toutes": "Nèss gadol haya po",
+   "exemples": {
+    "kh": "Nès gadol haya po",
+    "r": "Nès gadol haya po",
+    "ch": "Nès gadol haya po"
+   }
+  },
+  {
+   "affichage": "Ma'oz Tsour",
+   "he": "מעוז צור",
+   "sens": "« Forteresse, rocher (de mon salut) », le chant traditionnel de l'allumage",
+   "themes": [
+    "hanouka"
+   ],
+   "variantes": [
+    "Maoz Tsour",
+    "Maoz Tzur",
+    "Ma'oz Tzur"
+   ],
+   "seul": true,
+   "chant": "Ma-oz Tsour",
+   "chant_toutes": "Ma-oze Tsour",
+   "exemples": {
+    "kh": "Ma-oz Tsour",
+    "r": "Ma-oz Tsour",
+    "ch": "Ma-oz Tsour"
+   }
+  },
+  {
+   "affichage": "Hanérot halalou",
+   "he": "הנרות הללו",
+   "sens": "« ces lumières-ci », chant récité après l'allumage",
+   "themes": [
+    "hanouka"
+   ],
+   "variantes": [
+    "Hanerot halalu"
+   ],
+   "seul": true,
+   "note": "ה initial : h muet, aucune conversion",
+   "chant": "Hanérot halalou",
+   "chant_toutes": "Hanérote halalou",
+   "exemples": {
+    "kh": "Hanérot halalou",
+    "r": "Hanérot halalou",
+    "ch": "Hanérot halalou"
+   }
+  },
+  {
+   "affichage": "Soufganiya",
+   "he": "סופגנייה",
+   "sens": "le beignet à la confiture de Hanouka",
+   "themes": [
+    "hanouka",
+    "enfant"
+   ],
+   "variantes": [
+    "Sufganiyah"
+   ],
+   "seul": true,
+   "chant": "Soufganiya",
+   "chant_toutes": "Soufganiya",
+   "exemples": {
+    "kh": "Soufganiya",
+    "r": "Soufganiya",
+    "ch": "Soufganiya"
+   },
+   "pluriel": {
+    "affichage": "Soufganiyot",
+    "he": "סופגניות",
+    "variantes": [
+     "Sufganiyot",
+     "Soufganiot"
+    ],
+    "chant": "Soufganiyot",
+    "chant_toutes": "Soufganiyote"
+   }
+  },
+  {
+   "affichage": "Lévivot",
+   "he": "לביבות",
+   "sens": "les galettes de pommes de terre de Hanouka (latkes)",
+   "themes": [
+    "hanouka"
+   ],
+   "variantes": [
+    "Levivot",
+    "Lévivote"
+   ],
+   "seul": true,
+   "chant": "Lévivot",
+   "chant_toutes": "Lévivote",
+   "exemples": {
+    "kh": "Lévivot",
+    "r": "Lévivot",
+    "ch": "Lévivot"
+   }
+  },
+  {
+   "affichage": "Makabim",
+   "he": "מכבים",
+   "sens": "les Maccabées, les héros de Hanouka",
+   "themes": [
+    "hanouka"
+   ],
+   "variantes": [
+    "Maccabim"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "note": "כּ avec dagesh : [k], ne pas convertir",
+   "chant": "Makabime",
+   "chant_toutes": "Makabime",
+   "exemples": {
+    "kh": "Makabime",
+    "r": "Makabime",
+    "ch": "Makabime"
+   }
+  },
+  {
+   "affichage": "Pessa'h",
+   "he": "פסח",
+   "sens": "Pessa'h, la Pâque juive (sortie d'Égypte, au printemps)",
+   "themes": [
+    "pessah",
+    "fete"
+   ],
+   "variantes": [
+    "Pessah",
+    "Pessach",
+    "Pesach",
+    "Pessakh",
+    "Pessa'h",
+    "Pesah"
+   ],
+   "seul": true,
+   "chant": "Pessa{h}",
+   "chant_toutes": "Pessa{h}",
+   "son_kh": [
+    "final"
+   ],
+   "exemples": {
+    "kh": "Pessakh",
+    "r": "Pessar",
+    "ch": "Pessach"
+   }
+  },
+  {
+   "affichage": "'Hag Pessa'h saméa'h",
+   "he": "חג פסח שמח",
+   "sens": "joyeuse fête de Pessa'h !",
+   "themes": [
+    "pessah",
+    "fete"
+   ],
+   "variantes": [
+    "Hag Pessah saméa'h",
+    "Chag Pesach sameach"
+   ],
+   "seul": true,
+   "chant": "{H}ag Pessa{h} saméa{h}",
+   "chant_toutes": "{H}ag Pessa{h} saméa{h}",
+   "son_kh": [
+    "initial",
+    "final",
+    "final"
+   ],
+   "exemples": {
+    "kh": "Khag Pessakh saméakh",
+    "r": "Rag Pessar saméar",
+    "ch": "Chag Pessach saméach"
+   }
+  },
+  {
+   "affichage": "Séder",
+   "he": "סדר",
+   "sens": "le repas raconté du premier soir de Pessa'h",
+   "themes": [
+    "pessah"
+   ],
+   "variantes": [
+    "Seder"
+   ],
+   "seul": true,
+   "chant": "Sédère",
+   "chant_toutes": "Sédère",
+   "exemples": {
+    "kh": "Sédère",
+    "r": "Sédère",
+    "ch": "Sédère"
+   }
+  },
+  {
+   "affichage": "Matsa",
+   "he": "מצה",
+   "sens": "le pain azyme (pain sans levain) de Pessa'h",
+   "themes": [
+    "pessah"
+   ],
+   "variantes": [
+    "Matza",
+    "Matzah"
+   ],
+   "seul": true,
+   "chant": "Matsa",
+   "chant_toutes": "Matsa",
+   "exemples": {
+    "kh": "Matsa",
+    "r": "Matsa",
+    "ch": "Matsa"
+   },
+   "pluriel": {
+    "affichage": "Matsot",
+    "he": "מצות",
+    "variantes": [
+     "Matzot",
+     "Matzos",
+     "Matsoth"
+    ],
+    "chant": "Matsot",
+    "chant_toutes": "Matsote"
+   }
+  },
+  {
+   "affichage": "Haggada",
+   "he": "הגדה",
+   "sens": "le livre du récit lu pendant le Séder",
+   "themes": [
+    "pessah"
+   ],
+   "variantes": [
+    "Haggadah",
+    "Hagada"
+   ],
+   "seul": true,
+   "chant": "Haggada",
+   "chant_toutes": "Haggada",
+   "exemples": {
+    "kh": "Haggada",
+    "r": "Haggada",
+    "ch": "Haggada"
+   }
+  },
+  {
+   "affichage": "Ma nichtana",
+   "he": "מה נשתנה",
+   "sens": "« Qu'est-ce qui change (cette nuit) ? », les questions du plus jeune",
+   "themes": [
+    "pessah",
+    "enfant"
+   ],
+   "variantes": [
+    "Ma nishtana"
+   ],
+   "seul": true,
+   "chant": "Ma nichtana",
+   "chant_toutes": "Ma nichtana",
+   "exemples": {
+    "kh": "Ma nichtana",
+    "r": "Ma nichtana",
+    "ch": "Ma nichtana"
+   }
+  },
+  {
+   "affichage": "Dayénou",
+   "he": "דיינו",
+   "sens": "« Cela nous aurait suffi », le chant joyeux du Séder",
+   "themes": [
+    "pessah"
+   ],
+   "variantes": [
+    "Dayenu",
+    "Dayeinou"
+   ],
+   "seul": true,
+   "chant": "Dayénou",
+   "chant_toutes": "Dayénou",
+   "exemples": {
+    "kh": "Dayénou",
+    "r": "Dayénou",
+    "ch": "Dayénou"
+   }
+  },
+  {
+   "affichage": "Afikoman",
+   "he": "אפיקומן",
+   "sens": "le morceau de matsa caché que les enfants cherchent",
+   "themes": [
+    "pessah",
+    "enfant"
+   ],
+   "variantes": [
+    "Afikomen"
+   ],
+   "seul": true,
+   "chant": "Afikomane",
+   "chant_toutes": "Afikomane",
+   "exemples": {
+    "kh": "Afikomane",
+    "r": "Afikomane",
+    "ch": "Afikomane"
+   }
+  },
+  {
+   "affichage": "Maror",
+   "he": "מרור",
+   "sens": "les herbes amères du Séder",
+   "themes": [
+    "pessah"
+   ],
+   "seul": true,
+   "chant": "Maror",
+   "chant_toutes": "Maror",
+   "exemples": {
+    "kh": "Maror",
+    "r": "Maror",
+    "ch": "Maror"
+   }
+  },
+  {
+   "affichage": "'Hérout",
+   "he": "חירות",
+   "sens": "la liberté",
+   "themes": [
+    "pessah"
+   ],
+   "variantes": [
+    "Hérout",
+    "Herut",
+    "Cherut"
+   ],
+   "seul": true,
+   "chant": "{H}érout",
+   "chant_toutes": "{H}éroute",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Khérout",
+    "r": "Rérout",
+    "ch": "Chérout"
+   }
+  },
+  {
+   "affichage": "Avadim hayinou",
+   "he": "עבדים היינו",
+   "sens": "« Nous étions esclaves » (chant du Séder)",
+   "themes": [
+    "pessah"
+   ],
+   "variantes": [
+    "Avadim hayinu"
+   ],
+   "seul": true,
+   "chant": "Avadime hayinou",
+   "chant_toutes": "Avadime hayinou",
+   "exemples": {
+    "kh": "Avadime hayinou",
+    "r": "Avadime hayinou",
+    "ch": "Avadime hayinou"
+   }
+  },
+  {
+   "affichage": "Lé-chana ha-ba'a bi-Yérouchalaïm",
+   "he": "לשנה הבאה בירושלים",
+   "sens": "« L'an prochain à Jérusalem », vœu traditionnel de la fin du Séder et de Kippour",
+   "themes": [
+    "pessah",
+    "kippour"
+   ],
+   "variantes": [
+    "Lechana haba'a bi-Yerouchalaïm",
+    "L'shana haba'ah b'Yerushalayim"
+   ],
+   "seul": true,
+   "chant": "Lé-chana ha-ba-a bi-Yérouchalaïme",
+   "chant_toutes": "Lé-chana ha-ba-a bi-Yérouchalaïme",
+   "exemples": {
+    "kh": "Lé-chana ha-ba-a bi-Yérouchalaïme",
+    "r": "Lé-chana ha-ba-a bi-Yérouchalaïme",
+    "ch": "Lé-chana ha-ba-a bi-Yérouchalaïme"
+   }
+  },
+  {
+   "affichage": "Roch Hachana",
+   "he": "ראש השנה",
+   "sens": "le Nouvel An juif (septembre ou octobre)",
+   "themes": [
+    "roch_hachana",
+    "fete"
+   ],
+   "variantes": [
+    "Rosh Hashana",
+    "Rosh Hashanah",
+    "Roch Hachanah"
+   ],
+   "seul": true,
+   "chant": "Roch Hachana",
+   "chant_toutes": "Roch Hachana",
+   "exemples": {
+    "kh": "Roch Hachana",
+    "r": "Roch Hachana",
+    "ch": "Roch Hachana"
+   }
+  },
+  {
+   "affichage": "Chana tova",
+   "he": "שנה טובה",
+   "sens": "bonne année !",
+   "themes": [
+    "roch_hachana",
+    "fete"
+   ],
+   "variantes": [
+    "Shana tova",
+    "Shanah tovah"
+   ],
+   "seul": true,
+   "chant": "Chana tova",
+   "chant_toutes": "Chana tova",
+   "exemples": {
+    "kh": "Chana tova",
+    "r": "Chana tova",
+    "ch": "Chana tova"
+   }
+  },
+  {
+   "affichage": "Chana tova ou-métouka",
+   "he": "שנה טובה ומתוקה",
+   "sens": "une bonne et douce année !",
+   "themes": [
+    "roch_hachana",
+    "fete"
+   ],
+   "variantes": [
+    "Shana tova u'metuka",
+    "Chana tova oumétouka"
+   ],
+   "seul": true,
+   "chant": "Chana tova ou-métouka",
+   "chant_toutes": "Chana tova ou-métouka",
+   "exemples": {
+    "kh": "Chana tova ou-métouka",
+    "r": "Chana tova ou-métouka",
+    "ch": "Chana tova ou-métouka"
+   }
+  },
+  {
+   "affichage": "Chofar",
+   "he": "שופר",
+   "sens": "la corne de bélier qu'on fait sonner",
+   "themes": [
+    "roch_hachana",
+    "kippour"
+   ],
+   "variantes": [
+    "Shofar"
+   ],
+   "seul": true,
+   "chant": "Chofar",
+   "chant_toutes": "Chofar",
+   "exemples": {
+    "kh": "Chofar",
+    "r": "Chofar",
+    "ch": "Chofar"
+   }
+  },
+  {
+   "affichage": "Tapoua'h bi-dvach",
+   "he": "תפוח בדבש",
+   "sens": "la pomme trempée dans le miel (pour une année douce)",
+   "themes": [
+    "roch_hachana"
+   ],
+   "variantes": [
+    "Tapouah bidvach",
+    "Tapuach bidvash"
+   ],
+   "seul": true,
+   "chant": "Tapoua{h} bi-dvach",
+   "chant_toutes": "Tapoua{h} bi-dvach",
+   "son_kh": [
+    "final"
+   ],
+   "exemples": {
+    "kh": "Tapouakh bi-dvach",
+    "r": "Tapouar bi-dvach",
+    "ch": "Tapouach bi-dvach"
+   }
+  },
+  {
+   "affichage": "Avinou Malkénou",
+   "he": "אבינו מלכנו",
+   "sens": "« Notre Père, notre Roi », prière chantée des fêtes d'automne",
+   "themes": [
+    "roch_hachana",
+    "kippour"
+   ],
+   "variantes": [
+    "Avinu Malkenu"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "note": "מלכנו : כ après consonne, dur [k]",
+   "chant": "Avinou Malkénou",
+   "chant_toutes": "Avinou Malkénou",
+   "exemples": {
+    "kh": "Avinou Malkénou",
+    "r": "Avinou Malkénou",
+    "ch": "Avinou Malkénou"
+   }
+  },
+  {
+   "affichage": "Yom Kippour",
+   "he": "יום כיפור",
+   "sens": "le Grand Pardon, jour de jeûne",
+   "themes": [
+    "kippour"
+   ],
+   "variantes": [
+    "Yom Kipour",
+    "Yom Kippur"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "chant": "Yomme Kippour",
+   "chant_toutes": "Yomme Kippour",
+   "exemples": {
+    "kh": "Yomme Kippour",
+    "r": "Yomme Kippour",
+    "ch": "Yomme Kippour"
+   }
+  },
+  {
+   "affichage": "Gmar 'hatima tova",
+   "he": "גמר חתימה טובה",
+   "sens": "« Que tu sois scellé pour le bien (dans le livre de la vie) », vœu de Kippour",
+   "themes": [
+    "kippour"
+   ],
+   "variantes": [
+    "Gmar hatima tova",
+    "G'mar chatima tova",
+    "Guemar hatima tova"
+   ],
+   "seul": true,
+   "chant": "Gmar {h}atima tova",
+   "chant_toutes": "Gmar {h}atima tova",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Gmar khatima tova",
+    "r": "Gmar ratima tova",
+    "ch": "Gmar chatima tova"
+   }
+  },
+  {
+   "affichage": "Souccot",
+   "he": "סוכות",
+   "sens": "la fête des cabanes (en automne)",
+   "themes": [
+    "souccot",
+    "fete"
+   ],
+   "variantes": [
+    "Soukkot",
+    "Soukot",
+    "Sukkot",
+    "Succot"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "note": "סוּכּוֹת : כ avec dagesh, [k]",
+   "chant": "Souccot",
+   "chant_toutes": "Souccote",
+   "exemples": {
+    "kh": "Souccot",
+    "r": "Souccot",
+    "ch": "Souccot"
+   }
+  },
+  {
+   "affichage": "Soucca",
+   "he": "סוכה",
+   "sens": "la cabane de Souccot",
+   "themes": [
+    "souccot"
+   ],
+   "variantes": [
+    "Souka",
+    "Sukkah",
+    "Soukka"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "chant": "Soucca",
+   "chant_toutes": "Soucca",
+   "exemples": {
+    "kh": "Soucca",
+    "r": "Soucca",
+    "ch": "Soucca"
+   }
+  },
+  {
+   "affichage": "Loulav",
+   "he": "לולב",
+   "sens": "le bouquet de palme, myrte et saule de Souccot",
+   "themes": [
+    "souccot"
+   ],
+   "variantes": [
+    "Lulav"
+   ],
+   "seul": true,
+   "chant": "Loulav",
+   "chant_toutes": "Loulav",
+   "exemples": {
+    "kh": "Loulav",
+    "r": "Loulav",
+    "ch": "Loulav"
+   }
+  },
+  {
+   "affichage": "Étrog",
+   "he": "אתרוג",
+   "sens": "le cédrat de Souccot",
+   "themes": [
+    "souccot"
+   ],
+   "variantes": [
+    "Etrog"
+   ],
+   "seul": true,
+   "chant": "Étrog",
+   "chant_toutes": "Étrog",
+   "exemples": {
+    "kh": "Étrog",
+    "r": "Étrog",
+    "ch": "Étrog"
+   }
+  },
+  {
+   "affichage": "Sim'hat Tora",
+   "he": "שמחת תורה",
+   "sens": "la joie de la Torah (la fête qui suit Souccot)",
+   "themes": [
+    "souccot",
+    "fete"
+   ],
+   "variantes": [
+    "Simhat Tora",
+    "Simchat Torah",
+    "Simhat Torah",
+    "Sim'hat Torah"
+   ],
+   "seul": true,
+   "chant": "Simm{h}at Tora",
+   "chant_toutes": "Simm{h}ate Tora",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Simmkhat Tora",
+    "r": "Simmrat Tora",
+    "ch": "Simmchat Tora"
+   }
+  },
+  {
+   "affichage": "Pourim",
+   "he": "פורים",
+   "sens": "Pourim, la fête des déguisements (fin de l'hiver)",
+   "themes": [
+    "pourim",
+    "fete",
+    "enfant"
+   ],
+   "variantes": [
+    "Purim"
+   ],
+   "seul": true,
+   "chant": "Pourime",
+   "chant_toutes": "Pourime",
+   "exemples": {
+    "kh": "Pourime",
+    "r": "Pourime",
+    "ch": "Pourime"
+   }
+  },
+  {
+   "affichage": "Pourim saméa'h",
+   "he": "פורים שמח",
+   "sens": "joyeux Pourim !",
+   "themes": [
+    "pourim",
+    "fete"
+   ],
+   "variantes": [
+    "Purim sameach",
+    "Pourim saméah"
+   ],
+   "seul": true,
+   "chant": "Pourime saméa{h}",
+   "chant_toutes": "Pourime saméa{h}",
+   "son_kh": [
+    "final"
+   ],
+   "exemples": {
+    "kh": "Pourime saméakh",
+    "r": "Pourime saméar",
+    "ch": "Pourime saméach"
+   }
+  },
+  {
+   "affichage": "Méguila",
+   "he": "מגילה",
+   "sens": "le rouleau d'Esther lu à Pourim",
+   "themes": [
+    "pourim"
+   ],
+   "variantes": [
+    "Meguila",
+    "Megillah",
+    "Méguilah",
+    "Megila",
+    "Megilah"
+   ],
+   "seul": true,
+   "chant": "Méguila",
+   "chant_toutes": "Méguila",
+   "exemples": {
+    "kh": "Méguila",
+    "r": "Méguila",
+    "ch": "Méguila"
+   }
+  },
+  {
+   "affichage": "Michloa'h manot",
+   "he": "משלוח מנות",
+   "sens": "les colis de friandises qu'on offre à Pourim",
+   "themes": [
+    "pourim"
+   ],
+   "variantes": [
+    "Mishloach manot",
+    "Michloah manot"
+   ],
+   "seul": true,
+   "chant": "Michloa{h} manot",
+   "chant_toutes": "Michloa{h} manote",
+   "son_kh": [
+    "final"
+   ],
+   "exemples": {
+    "kh": "Michloakh manot",
+    "r": "Michloar manot",
+    "ch": "Michloach manot"
+   }
+  },
+  {
+   "affichage": "Oznéï Haman",
+   "he": "אוזני המן",
+   "sens": "les « oreilles d'Haman », petits gâteaux triangulaires de Pourim",
+   "themes": [
+    "pourim",
+    "enfant"
+   ],
+   "variantes": [
+    "Oznei Haman",
+    "Ozné Haman"
+   ],
+   "seul": true,
+   "chant": "Oznéï Hamane",
+   "chant_toutes": "Oznéï Hamane",
+   "exemples": {
+    "kh": "Oznéï Hamane",
+    "r": "Oznéï Hamane",
+    "ch": "Oznéï Hamane"
+   }
+  },
+  {
+   "affichage": "Ra'achan",
+   "he": "רעשן",
+   "sens": "la crécelle qu'on agite quand on entend le nom d'Haman",
+   "themes": [
+    "pourim",
+    "enfant"
+   ],
+   "variantes": [
+    "Raachan",
+    "Ra'ashan"
+   ],
+   "seul": true,
+   "chant": "Ra-achane",
+   "chant_toutes": "Ra-achane",
+   "exemples": {
+    "kh": "Ra-achane",
+    "r": "Ra-achane",
+    "ch": "Ra-achane"
+   }
+  },
+  {
+   "affichage": "Chavouot",
+   "he": "שבועות",
+   "sens": "Chavouot, la fête du don de la Torah (au printemps)",
+   "themes": [
+    "chavouot",
+    "fete"
+   ],
+   "variantes": [
+    "Shavuot",
+    "Chavouoth"
+   ],
+   "seul": true,
+   "chant": "Chavouot",
+   "chant_toutes": "Chavouote",
+   "exemples": {
+    "kh": "Chavouot",
+    "r": "Chavouot",
+    "ch": "Chavouot"
+   }
+  },
+  {
+   "affichage": "Tou Bichvat",
+   "he": "ט״ו בשבט",
+   "sens": "le Nouvel An des arbres (en hiver)",
+   "themes": [
+    "tou_bichvat",
+    "fete"
+   ],
+   "variantes": [
+    "Tu Bishvat",
+    "Tou Bishvat"
+   ],
+   "seul": true,
+   "note": "dans le texte chanté en alphabet hébreu, écrire טו בשבט (sans ״)",
+   "chant": "Tou Bichvat",
+   "chant_toutes": "Tou Bichvate",
+   "exemples": {
+    "kh": "Tou Bichvat",
+    "r": "Tou Bichvat",
+    "ch": "Tou Bichvat"
+   }
+  },
+  {
+   "affichage": "'Hag ha-Ilanot",
+   "he": "חג האילנות",
+   "sens": "la fête des arbres (autre nom de Tou Bichvat)",
+   "themes": [
+    "tou_bichvat"
+   ],
+   "variantes": [
+    "Hag ha-Ilanot",
+    "Hag haIlanot",
+    "Chag HaIlanot",
+    "Chag ha'Ilanot"
+   ],
+   "seul": true,
+   "chant": "{H}ag ha-Ilanot",
+   "chant_toutes": "{H}ag ha-Ilanote",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Khag ha-Ilanot",
+    "r": "Rag ha-Ilanot",
+    "ch": "Chag ha-Ilanot"
+   }
+  },
+  {
+   "affichage": "Lag Baomer",
+   "he": "ל״ג בעומר",
+   "sens": "fête de printemps avec des feux de joie",
+   "themes": [
+    "lag_baomer",
+    "fete"
+   ],
+   "variantes": [
+    "Lag Baomère",
+    "Lag BaOmer"
+   ],
+   "seul": true,
+   "chant": "Lag Baomère",
+   "chant_toutes": "Lag Baomère",
+   "exemples": {
+    "kh": "Lag Baomère",
+    "r": "Lag Baomère",
+    "ch": "Lag Baomère"
+   }
+  },
+  {
+   "affichage": "Chéhé'héyanou",
+   "he": "שהחיינו",
+   "sens": "« qui nous a fait vivre jusqu'à ce moment », bénédiction des moments nouveaux",
+   "themes": [
+    "fete",
+    "anniv",
+    "naissance"
+   ],
+   "variantes": [
+    "Shehecheyanu",
+    "Chéhé'hiyanou"
+   ],
+   "seul": true,
+   "chant": "Chéhé{h}éyanou",
+   "chant_toutes": "Chéhé{h}éyanou",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Chéhékhéyanou",
+    "r": "Chéhéréyanou",
+    "ch": "Chéhéchéyanou"
+   }
+  },
+  {
+   "affichage": "Chabbat",
+   "he": "שבת",
+   "sens": "le Chabbat, jour de repos (du vendredi soir au samedi soir)",
+   "themes": [
+    "chabbat"
+   ],
+   "variantes": [
+    "Shabbat",
+    "Shabbos",
+    "Chabat"
+   ],
+   "seul": true,
+   "chant": "Chabbat",
+   "chant_toutes": "Chabbate",
+   "exemples": {
+    "kh": "Chabbat",
+    "r": "Chabbat",
+    "ch": "Chabbat"
+   }
+  },
+  {
+   "affichage": "Chabbat chalom",
+   "he": "שבת שלום",
+   "sens": "bon Chabbat ! (« Chabbat de paix »)",
+   "themes": [
+    "chabbat",
+    "fete"
+   ],
+   "variantes": [
+    "Shabbat shalom"
+   ],
+   "seul": true,
+   "chant": "Chabbat chalomme",
+   "chant_toutes": "Chabbate chalomme",
+   "exemples": {
+    "kh": "Chabbat chalomme",
+    "r": "Chabbat chalomme",
+    "ch": "Chabbat chalomme"
+   }
+  },
+  {
+   "affichage": "Chavoua tov",
+   "he": "שבוע טוב",
+   "sens": "bonne semaine ! (le samedi soir, à la fin du Chabbat)",
+   "themes": [
+    "chabbat"
+   ],
+   "variantes": [
+    "Shavua tov"
+   ],
+   "seul": true,
+   "chant": "Chavoua tov",
+   "chant_toutes": "Chavoua tov",
+   "exemples": {
+    "kh": "Chavoua tov",
+    "r": "Chavoua tov",
+    "ch": "Chavoua tov"
+   }
+  },
+  {
+   "affichage": "Kiddouch",
+   "he": "קידוש",
+   "sens": "la bénédiction sur le vin du Chabbat et des fêtes",
+   "themes": [
+    "chabbat",
+    "fete"
+   ],
+   "variantes": [
+    "Kiddush",
+    "Kidouch"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "note": "ק : [k]",
+   "chant": "Kiddouch",
+   "chant_toutes": "Kiddouch",
+   "exemples": {
+    "kh": "Kiddouch",
+    "r": "Kiddouch",
+    "ch": "Kiddouch"
+   }
+  },
+  {
+   "affichage": "'Hala",
+   "he": "חלה",
+   "sens": "la brioche tressée du Chabbat",
+   "themes": [
+    "chabbat"
+   ],
+   "variantes": [
+    "Hala",
+    "Challah",
+    "'Hallah",
+    "Halla"
+   ],
+   "seul": true,
+   "chant": "{H}ala",
+   "chant_toutes": "{H}ala",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Khala",
+    "r": "Rala",
+    "ch": "Chala"
+   }
+  },
+  {
+   "affichage": "Nérot Chabbat",
+   "he": "נרות שבת",
+   "sens": "les bougies du Chabbat",
+   "themes": [
+    "chabbat"
+   ],
+   "variantes": [
+    "Nerot Shabbat"
+   ],
+   "seul": true,
+   "chant": "Nérot Chabbat",
+   "chant_toutes": "Nérote Chabbate",
+   "exemples": {
+    "kh": "Nérot Chabbat",
+    "r": "Nérot Chabbat",
+    "ch": "Nérot Chabbat"
+   }
+  },
+  {
+   "affichage": "Chalom alékhem",
+   "he": "שלום עליכם",
+   "sens": "« Paix sur vous », le chant d'accueil du vendredi soir",
+   "themes": [
+    "chabbat",
+    "fete"
+   ],
+   "variantes": [
+    "Chalom alé'hem",
+    "Chalom aleikhem",
+    "Shalom aleichem"
+   ],
+   "seul": true,
+   "note": "עליכם : כ après voyelle, [χ]",
+   "chant": "Chalomme alé{h}ème",
+   "chant_toutes": "Chalomme alé{h}ème",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Chalomme alékhème",
+    "r": "Chalomme alérème",
+    "ch": "Chalomme aléchème"
+   }
+  },
+  {
+   "affichage": "Lékha dodi",
+   "he": "לכה דודי",
+   "sens": "« Viens, mon bien-aimé (à la rencontre du Chabbat) », chant du vendredi soir",
+   "themes": [
+    "chabbat"
+   ],
+   "variantes": [
+    "Lekha dodi",
+    "Lecha dodi",
+    "Lé'ha dodi"
+   ],
+   "seul": true,
+   "chant": "Lé{h}a dodi",
+   "chant_toutes": "Lé{h}a dodi",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Lékha dodi",
+    "r": "Léra dodi",
+    "ch": "Lécha dodi"
+   }
+  },
+  {
+   "affichage": "Mazal tov",
+   "he": "מזל טוב",
+   "sens": "félicitations !",
+   "themes": [
+    "mariage",
+    "naissance",
+    "anniv",
+    "bar_mitsva",
+    "fete"
+   ],
+   "variantes": [
+    "Mazal tob"
+   ],
+   "seul": true,
+   "note": "témoin sans son [χ] ; « Mazel tov » est la forme yiddish, gardée telle quelle",
+   "chant": "Mazal tov",
+   "chant_toutes": "Mazal tov",
+   "exemples": {
+    "kh": "Mazal tov",
+    "r": "Mazal tov",
+    "ch": "Mazal tov"
+   }
+  },
+  {
+   "affichage": "Siman tov ou-mazal tov",
+   "he": "סימן טוב ומזל טוב",
+   "sens": "bon signe et félicitations ! (refrain des fêtes)",
+   "themes": [
+    "mariage",
+    "naissance",
+    "bar_mitsva",
+    "fete"
+   ],
+   "variantes": [
+    "Siman tov u'mazal tov",
+    "Siman tov oumazal tov"
+   ],
+   "seul": true,
+   "chant": "Simane tov ou-mazal tov",
+   "chant_toutes": "Simane tov ou-mazal tov",
+   "exemples": {
+    "kh": "Simane tov ou-mazal tov",
+    "r": "Simane tov ou-mazal tov",
+    "ch": "Simane tov ou-mazal tov"
+   }
+  },
+  {
+   "affichage": "Siman tov",
+   "he": "סימן טוב",
+   "sens": "bon signe ! (souhait de bonheur)",
+   "themes": [
+    "mariage",
+    "naissance",
+    "fete"
+   ],
+   "variantes": [],
+   "seul": true,
+   "k_dur": false,
+   "note": null,
+   "chant": "Simane tov",
+   "chant_toutes": "Simane tov",
+   "exemples": {
+    "kh": "Simane tov",
+    "r": "Simane tov",
+    "ch": "Simane tov"
+   }
+  },
+  {
+   "affichage": "'Houppa",
+   "he": "חופה",
+   "sens": "le dais sous lequel on se marie",
+   "themes": [
+    "mariage"
+   ],
+   "variantes": [
+    "Houppa",
+    "Chuppah",
+    "Houpa",
+    "'Houpa"
+   ],
+   "seul": true,
+   "chant": "{H}ouppa",
+   "chant_toutes": "{H}ouppa",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Khouppa",
+    "r": "Rouppa",
+    "ch": "Chouppa"
+   }
+  },
+  {
+   "affichage": "Kalla",
+   "he": "כלה",
+   "sens": "la mariée",
+   "themes": [
+    "mariage"
+   ],
+   "variantes": [
+    "Kala",
+    "Kallah"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "note": "כּ initial : [k], ne pas convertir",
+   "chant": "Kalla",
+   "chant_toutes": "Kalla",
+   "exemples": {
+    "kh": "Kalla",
+    "r": "Kalla",
+    "ch": "Kalla"
+   }
+  },
+  {
+   "affichage": "'Hatan",
+   "he": "חתן",
+   "sens": "le marié",
+   "themes": [
+    "mariage"
+   ],
+   "variantes": [
+    "Hatan",
+    "Chatan",
+    "Khatan"
+   ],
+   "seul": true,
+   "chant": "{H}atane",
+   "chant_toutes": "{H}atane",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Khatane",
+    "r": "Ratane",
+    "ch": "Chatane"
+   }
+  },
+  {
+   "affichage": "Kétouba",
+   "he": "כתובה",
+   "sens": "le contrat de mariage",
+   "themes": [
+    "mariage"
+   ],
+   "variantes": [
+    "Ketouba",
+    "Ketubah"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "chant": "Kétouba",
+   "chant_toutes": "Kétouba",
+   "exemples": {
+    "kh": "Kétouba",
+    "r": "Kétouba",
+    "ch": "Kétouba"
+   }
+  },
+  {
+   "affichage": "Od yichama",
+   "he": "עוד ישמע",
+   "sens": "« On entendra encore… » (chant de mariage tiré de Jérémie)",
+   "themes": [
+    "mariage"
+   ],
+   "variantes": [
+    "Od yishama"
+   ],
+   "seul": true,
+   "chant": "Od yichama",
+   "chant_toutes": "Ode yichama",
+   "exemples": {
+    "kh": "Od yichama",
+    "r": "Od yichama",
+    "ch": "Od yichama"
+   }
+  },
+  {
+   "affichage": "Kol sasson vé-kol sim'ha",
+   "he": "קול ששון וקול שמחה",
+   "sens": "« la voix de l'allégresse et la voix de la joie »",
+   "themes": [
+    "mariage"
+   ],
+   "variantes": [
+    "Kol sason ve'kol simcha"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "chant": "Kol sassone vé-kol simm{h}a",
+   "chant_toutes": "Kol sassone vé-kol simm{h}a",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Kol sassone vé-kol simmkha",
+    "r": "Kol sassone vé-kol simmra",
+    "ch": "Kol sassone vé-kol simmcha"
+   }
+  },
+  {
+   "affichage": "Kol 'hatan vé-kol kalla",
+   "he": "קול חתן וקול כלה",
+   "sens": "« la voix du marié et la voix de la mariée »",
+   "themes": [
+    "mariage"
+   ],
+   "variantes": [
+    "Kol chatan ve'kol kala"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "chant": "Kol {h}atane vé-kol kalla",
+   "chant_toutes": "Kol {h}atane vé-kol kalla",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Kol khatane vé-kol kalla",
+    "r": "Kol ratane vé-kol kalla",
+    "ch": "Kol chatane vé-kol kalla"
+   }
+  },
+  {
+   "affichage": "Ani lé-dodi vé-dodi li",
+   "he": "אני לדודי ודודי לי",
+   "sens": "« Je suis à mon bien-aimé et mon bien-aimé est à moi » (Cantique des cantiques)",
+   "themes": [
+    "mariage",
+    "amour"
+   ],
+   "variantes": [
+    "Ani ledodi vedodi li"
+   ],
+   "seul": true,
+   "chant": "Ani lé-dodi vé-dodi li",
+   "chant_toutes": "Ani lé-dodi vé-dodi li",
+   "exemples": {
+    "kh": "Ani lé-dodi vé-dodi li",
+    "r": "Ani lé-dodi vé-dodi li",
+    "ch": "Ani lé-dodi vé-dodi li"
+   }
+  },
+  {
+   "affichage": "Bar mitsva",
+   "he": "בר מצווה",
+   "sens": "la majorité religieuse du garçon (13 ans) et sa fête",
+   "themes": [
+    "bar_mitsva",
+    "fete"
+   ],
+   "variantes": [
+    "Bar mitzvah",
+    "Bar-mitsva"
+   ],
+   "seul": true,
+   "chant": "Bar mitsva",
+   "chant_toutes": "Bar mitsva",
+   "exemples": {
+    "kh": "Bar mitsva",
+    "r": "Bar mitsva",
+    "ch": "Bar mitsva"
+   }
+  },
+  {
+   "affichage": "Bat mitsva",
+   "he": "בת מצווה",
+   "sens": "la majorité religieuse de la fille (12 ans) et sa fête",
+   "themes": [
+    "bar_mitsva",
+    "fete"
+   ],
+   "variantes": [
+    "Bat mitzvah",
+    "Bat-mitsva"
+   ],
+   "seul": true,
+   "chant": "Bat mitsva",
+   "chant_toutes": "Bate mitsva",
+   "exemples": {
+    "kh": "Bat mitsva",
+    "r": "Bat mitsva",
+    "ch": "Bat mitsva"
+   }
+  },
+  {
+   "affichage": "Baroukh haba",
+   "he": "ברוך הבא",
+   "sens": "bienvenue ! (à un garçon ou un homme)",
+   "themes": [
+    "naissance",
+    "mariage",
+    "fete"
+   ],
+   "variantes": [
+    "Barou'h haba",
+    "Baruch haba",
+    "Baruch habah",
+    "Barouh haba"
+   ],
+   "seul": true,
+   "chant": "Barou{h} haba",
+   "chant_toutes": "Barou{h} haba",
+   "son_kh": [
+    "final"
+   ],
+   "exemples": {
+    "kh": "Baroukh haba",
+    "r": "Barour haba",
+    "ch": "Barouch haba"
+   }
+  },
+  {
+   "affichage": "Broukha haba'a",
+   "he": "ברוכה הבאה",
+   "sens": "bienvenue ! (à une fille ou une femme)",
+   "themes": [
+    "naissance",
+    "mariage",
+    "fete"
+   ],
+   "variantes": [
+    "Brou'ha haba'a",
+    "Brucha haba'ah",
+    "Broukha habaa"
+   ],
+   "seul": true,
+   "chant": "Brou{h}a haba-a",
+   "chant_toutes": "Brou{h}a haba-a",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Broukha haba-a",
+    "r": "Broura haba-a",
+    "ch": "Broucha haba-a"
+   }
+  },
+  {
+   "affichage": "Sim'hat bat",
+   "he": "שמחת בת",
+   "sens": "la fête de naissance d'une petite fille",
+   "themes": [
+    "naissance"
+   ],
+   "variantes": [
+    "Simhat bat",
+    "Simchat bat"
+   ],
+   "seul": true,
+   "chant": "Simm{h}at bat",
+   "chant_toutes": "Simm{h}ate bate",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Simmkhat bat",
+    "r": "Simmrat bat",
+    "ch": "Simmchat bat"
+   }
+  },
+  {
+   "affichage": "Néchama",
+   "he": "נשמה",
+   "sens": "mon âme, mon cœur (mot tendre)",
+   "themes": [
+    "amour",
+    "enfant"
+   ],
+   "variantes": [
+    "Neshama",
+    "Nechama"
+   ],
+   "seul": true,
+   "chant": "Néchama",
+   "chant_toutes": "Néchama",
+   "exemples": {
+    "kh": "Néchama",
+    "r": "Néchama",
+    "ch": "Néchama"
+   }
+  },
+  {
+   "affichage": "Motek",
+   "he": "מותק",
+   "sens": "mon chéri, ma chérie (mot tendre, « douceur »)",
+   "themes": [
+    "enfant",
+    "amour"
+   ],
+   "variantes": [
+    "Motèk"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "note": "ק final : [k]",
+   "chant": "Motèk",
+   "chant_toutes": "Motèk",
+   "exemples": {
+    "kh": "Motèk",
+    "r": "Motèk",
+    "ch": "Motèk"
+   }
+  },
+  {
+   "affichage": "Yéladim",
+   "he": "ילדים",
+   "sens": "les enfants",
+   "themes": [
+    "enfant"
+   ],
+   "variantes": [
+    "Yeladim"
+   ],
+   "seul": true,
+   "chant": "Yéladime",
+   "chant_toutes": "Yéladime",
+   "exemples": {
+    "kh": "Yéladime",
+    "r": "Yéladime",
+    "ch": "Yéladime"
+   }
+  },
+  {
+   "affichage": "Ima",
+   "he": "אמא",
+   "sens": "maman",
+   "themes": [
+    "maman",
+    "famille"
+   ],
+   "variantes": [
+    "Imma"
+   ],
+   "seul": true,
+   "chant": "Ima",
+   "chant_toutes": "Ima",
+   "exemples": {
+    "kh": "Ima",
+    "r": "Ima",
+    "ch": "Ima"
+   }
+  },
+  {
+   "affichage": "Aba",
+   "he": "אבא",
+   "sens": "papa",
+   "themes": [
+    "maman",
+    "famille"
+   ],
+   "variantes": [
+    "Abba"
+   ],
+   "seul": true,
+   "chant": "Aba",
+   "chant_toutes": "Aba",
+   "exemples": {
+    "kh": "Aba",
+    "r": "Aba",
+    "ch": "Aba"
+   }
+  },
+  {
+   "affichage": "Savta",
+   "he": "סבתא",
+   "sens": "mamie",
+   "themes": [
+    "maman",
+    "famille"
+   ],
+   "seul": true,
+   "chant": "Savta",
+   "chant_toutes": "Savta",
+   "exemples": {
+    "kh": "Savta",
+    "r": "Savta",
+    "ch": "Savta"
+   }
+  },
+  {
+   "affichage": "Saba",
+   "he": "סבא",
+   "sens": "papi",
+   "themes": [
+    "maman",
+    "famille"
+   ],
+   "seul": false,
+   "note": "homographe de « la reine de Saba »",
+   "chant": "Saba",
+   "chant_toutes": "Saba",
+   "exemples": {
+    "kh": "Saba",
+    "r": "Saba",
+    "ch": "Saba"
+   }
+  },
+  {
+   "affichage": "Ima chéli",
+   "he": "אמא שלי",
+   "sens": "ma maman",
+   "themes": [
+    "maman"
+   ],
+   "variantes": [
+    "Ima sheli",
+    "Imma cheli"
+   ],
+   "seul": true,
+   "chant": "Ima chéli",
+   "chant_toutes": "Ima chéli",
+   "exemples": {
+    "kh": "Ima chéli",
+    "r": "Ima chéli",
+    "ch": "Ima chéli"
+   }
+  },
+  {
+   "affichage": "Yom houlédet saméa'h",
+   "he": "יום הולדת שמח",
+   "sens": "joyeux anniversaire !",
+   "themes": [
+    "anniv"
+   ],
+   "variantes": [
+    "Yom huledet sameach",
+    "Yom houledet saméa'h"
+   ],
+   "seul": true,
+   "chant": "Yomme houlédèt saméa{h}",
+   "chant_toutes": "Yomme houlédète saméa{h}",
+   "son_kh": [
+    "final"
+   ],
+   "exemples": {
+    "kh": "Yomme houlédèt saméakh",
+    "r": "Yomme houlédèt saméar",
+    "ch": "Yomme houlédèt saméach"
+   }
+  },
+  {
+   "affichage": "Ad méa vé-essrim",
+   "he": "עד מאה ועשרים",
+   "sens": "jusqu'à cent vingt ans ! (vœu de longue vie)",
+   "themes": [
+    "anniv",
+    "maman"
+   ],
+   "variantes": [
+    "Ad me'ah ve'esrim",
+    "Ad méa ve'essrim"
+   ],
+   "seul": true,
+   "chant": "Ad méa vé-essrime",
+   "chant_toutes": "Ade méa vé-essrime",
+   "exemples": {
+    "kh": "Ad méa vé-essrime",
+    "r": "Ad méa vé-essrime",
+    "ch": "Ad méa vé-essrime"
+   }
+  },
+  {
+   "affichage": "Lé'haïm",
+   "he": "לחיים",
+   "sens": "à la vie ! (quand on trinque)",
+   "themes": [
+    "fete",
+    "mariage",
+    "anniv"
+   ],
+   "variantes": [
+    "Le'haïm",
+    "Lehaim",
+    "Lé'haim",
+    "L'chaim",
+    "L'chaïm",
+    "Lechaim",
+    "Lékhaïm"
+   ],
+   "seul": true,
+   "chant": "Lé{h}aïme",
+   "chant_toutes": "Lé{h}aïme",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Lékhaïme",
+    "r": "Léraïme",
+    "ch": "Léchaïme"
+   }
+  },
+  {
+   "affichage": "'Haïm",
+   "he": "חיים",
+   "sens": "la vie",
+   "themes": [
+    "vie"
+   ],
+   "variantes": [
+    "Haïm",
+    "Chaim",
+    "Chayim"
+   ],
+   "seul": true,
+   "note": "aussi un prénom ; même prononciation",
+   "chant": "{H}aïme",
+   "chant_toutes": "{H}aïme",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Khaïme",
+    "r": "Raïme",
+    "ch": "Chaïme"
+   }
+  },
+  {
+   "affichage": "Toda raba",
+   "he": "תודה רבה",
+   "sens": "merci beaucoup",
+   "themes": [
+    "maman",
+    "souvenir"
+   ],
+   "variantes": [
+    "Toda rabah"
+   ],
+   "seul": true,
+   "chant": "Toda raba",
+   "chant_toutes": "Toda raba",
+   "exemples": {
+    "kh": "Toda raba",
+    "r": "Toda raba",
+    "ch": "Toda raba"
+   }
+  },
+  {
+   "affichage": "Kol hakavod",
+   "he": "כל הכבוד",
+   "sens": "bravo ! (« tout l'honneur »)",
+   "themes": [
+    "anniv",
+    "enfant",
+    "bar_mitsva"
+   ],
+   "variantes": [
+    "Kol ha-kavod",
+    "Kol hakavode"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "note": "כּ de kol et de kavod : [k], ne pas convertir",
+   "chant": "Kol hakavod",
+   "chant_toutes": "Kol hakavode",
+   "exemples": {
+    "kh": "Kol hakavod",
+    "r": "Kol hakavod",
+    "ch": "Kol hakavod"
+   }
+  },
+  {
+   "affichage": "Bé-hatsla'ha",
+   "he": "בהצלחה",
+   "sens": "bonne chance, plein de réussite",
+   "themes": [
+    "vie",
+    "bar_mitsva"
+   ],
+   "variantes": [
+    "Behatsla'ha",
+    "B'hatzlacha",
+    "Bé-hatslakha",
+    "Behatzlacha"
+   ],
+   "seul": true,
+   "chant": "Bé-hatsla{h}a",
+   "chant_toutes": "Bé-hatsla{h}a",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Bé-hatslakha",
+    "r": "Bé-hatslara",
+    "ch": "Bé-hatslacha"
+   }
+  },
+  {
+   "affichage": "Réfoua chéléma",
+   "he": "רפואה שלמה",
+   "sens": "prompt et complet rétablissement",
+   "themes": [
+    "reconfort"
+   ],
+   "variantes": [
+    "Refuah shleimah",
+    "Refoua chelema",
+    "Refuah shlemah",
+    "Refuah shlema",
+    "Refoua chlema"
+   ],
+   "seul": true,
+   "chant": "Réfoua chéléma",
+   "chant_toutes": "Réfoua chéléma",
+   "exemples": {
+    "kh": "Réfoua chéléma",
+    "r": "Réfoua chéléma",
+    "ch": "Réfoua chéléma"
+   }
+  },
+  {
+   "affichage": "Gam zou lé-tova",
+   "he": "גם זו לטובה",
+   "sens": "ceci aussi est pour le bien (tout arrive pour le bien)",
+   "themes": [
+    "reconfort",
+    "vie"
+   ],
+   "variantes": [
+    "Gam zu letova",
+    "Gamzou letova",
+    "Gam zou letova"
+   ],
+   "seul": true,
+   "chant": "Gamme zou lé-tova",
+   "chant_toutes": "Gamme zou lé-tova",
+   "exemples": {
+    "kh": "Gamme zou lé-tova",
+    "r": "Gamme zou lé-tova",
+    "ch": "Gamme zou lé-tova"
+   }
+  },
+  {
+   "affichage": "Baroukh Hachem",
+   "he": "ברוך השם",
+   "sens": "Dieu merci (« béni soit le Nom »)",
+   "themes": [
+    "reconfort",
+    "vie"
+   ],
+   "variantes": [
+    "Barou'h Hachem",
+    "Baruch Hashem"
+   ],
+   "seul": true,
+   "chant": "Barou{h} Hachème",
+   "chant_toutes": "Barou{h} Hachème",
+   "son_kh": [
+    "final"
+   ],
+   "exemples": {
+    "kh": "Baroukh Hachème",
+    "r": "Barour Hachème",
+    "ch": "Barouch Hachème"
+   }
+  },
+  {
+   "affichage": "Lé-dor va-dor",
+   "he": "לדור ודור",
+   "sens": "de génération en génération",
+   "themes": [
+    "maman",
+    "enfant",
+    "souvenir"
+   ],
+   "variantes": [
+    "L'dor vador",
+    "Ledor vador",
+    "Lédor vador"
+   ],
+   "seul": true,
+   "chant": "Lé-dor va-dor",
+   "chant_toutes": "Lé-dor va-dor",
+   "exemples": {
+    "kh": "Lé-dor va-dor",
+    "r": "Lé-dor va-dor",
+    "ch": "Lé-dor va-dor"
+   }
+  },
+  {
+   "affichage": "Sim'ha",
+   "he": "שמחה",
+   "sens": "la joie",
+   "themes": [
+    "fete",
+    "mariage"
+   ],
+   "variantes": [
+    "Simha",
+    "Simcha",
+    "Simkha",
+    "Simra"
+   ],
+   "seul": true,
+   "chant": "Simm{h}a",
+   "chant_toutes": "Simm{h}a",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Simmkha",
+    "r": "Simmra",
+    "ch": "Simmcha"
+   }
+  },
+  {
+   "affichage": "Ahava",
+   "he": "אהבה",
+   "sens": "l'amour",
+   "themes": [
+    "amour"
+   ],
+   "variantes": [
+    "Ahavah"
+   ],
+   "seul": true,
+   "chant": "Ahava",
+   "chant_toutes": "Ahava",
+   "exemples": {
+    "kh": "Ahava",
+    "r": "Ahava",
+    "ch": "Ahava"
+   }
+  },
+  {
+   "affichage": "Ani ohèv otakh",
+   "he": "אני אוהב אותך",
+   "sens": "je t'aime (dit par un homme à une femme)",
+   "themes": [
+    "amour",
+    "mariage"
+   ],
+   "variantes": [
+    "Ani ohev otach",
+    "Ani ohèv ota'h"
+   ],
+   "seul": true,
+   "note": "ך final : [χ]",
+   "chant": "Ani ohèv ota{h}",
+   "chant_toutes": "Ani ohèv ota{h}",
+   "son_kh": [
+    "final"
+   ],
+   "exemples": {
+    "kh": "Ani ohèv otakh",
+    "r": "Ani ohèv otar",
+    "ch": "Ani ohèv otach"
+   }
+  },
+  {
+   "affichage": "Ani ohévèt otkha",
+   "he": "אני אוהבת אותך",
+   "sens": "je t'aime (dit par une femme à un homme)",
+   "themes": [
+    "amour",
+    "mariage"
+   ],
+   "variantes": [
+    "Ani ohevet otcha",
+    "Ani ohévèt ot'ha"
+   ],
+   "seul": true,
+   "note": "אותךָ : [otχa]",
+   "chant": "Ani ohévèt ot{h}a",
+   "chant_toutes": "Ani ohévète ot{h}a",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Ani ohévèt otkha",
+    "r": "Ani ohévèt otra",
+    "ch": "Ani ohévèt otcha"
+   }
+  },
+  {
+   "affichage": "Chalom",
+   "he": "שלום",
+   "sens": "paix ; aussi bonjour et au revoir",
+   "themes": [
+    "vie",
+    "fete"
+   ],
+   "variantes": [
+    "Shalom"
+   ],
+   "seul": true,
+   "chant": "Chalomme",
+   "chant_toutes": "Chalomme",
+   "exemples": {
+    "kh": "Chalomme",
+    "r": "Chalomme",
+    "ch": "Chalomme"
+   }
+  },
+  {
+   "affichage": "'Havérim",
+   "he": "חברים",
+   "sens": "les amis",
+   "themes": [
+    "fete"
+   ],
+   "variantes": [
+    "Havérim",
+    "Chaverim",
+    "Haverim"
+   ],
+   "seul": true,
+   "chant": "{H}avérime",
+   "chant_toutes": "{H}avérime",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Khavérime",
+    "r": "Ravérime",
+    "ch": "Chavérime"
+   }
+  },
+  {
+   "affichage": "Chalom 'havérim",
+   "he": "שלום חברים",
+   "sens": "bonjour les amis ! (ou au revoir, les amis)",
+   "themes": [
+    "fete"
+   ],
+   "variantes": [
+    "Shalom chaverim",
+    "Chalom havérim"
+   ],
+   "seul": true,
+   "chant": "Chalomme {h}avérime",
+   "chant_toutes": "Chalomme {h}avérime",
+   "son_kh": [
+    "initial"
+   ],
+   "exemples": {
+    "kh": "Chalomme khavérime",
+    "r": "Chalomme ravérime",
+    "ch": "Chalomme chavérime"
+   }
+  },
+  {
+   "affichage": "'Hag saméa'h",
+   "he": "חג שמח",
+   "sens": "bonne fête !",
+   "themes": [
+    "fete",
+    "hanouka",
+    "pessah",
+    "souccot",
+    "chavouot",
+    "pourim"
+   ],
+   "variantes": [
+    "Hag saméa'h",
+    "Chag sameach",
+    "Hag sameah",
+    "Khag saméakh"
+   ],
+   "seul": true,
+   "chant": "{H}ag saméa{h}",
+   "chant_toutes": "{H}ag saméa{h}",
+   "son_kh": [
+    "initial",
+    "final"
+   ],
+   "exemples": {
+    "kh": "Khag saméakh",
+    "r": "Rag saméar",
+    "ch": "Chag saméach"
+   }
+  },
+  {
+   "affichage": "Saméa'h",
+   "he": "שמח",
+   "sens": "joyeux, joyeuse (« 'Hanouka saméa'h » : joyeux Hanouka)",
+   "themes": [
+    "fete"
+   ],
+   "variantes": [
+    "Sameah",
+    "Sameach",
+    "Saméah",
+    "Samea'h",
+    "Saméakh",
+    "Sameakh"
+   ],
+   "seul": true,
+   "idee": false,
+   "note": "adjectif : reconnu seul (« Hanouka sameah ») pour chanter le ח, jamais proposé seul comme idée",
+   "chant": "Saméa{h}",
+   "chant_toutes": "Saméa{h}",
+   "son_kh": [
+    "final"
+   ],
+   "exemples": {
+    "kh": "Saméakh",
+    "r": "Saméar",
+    "ch": "Saméach"
+   }
+  },
+  {
+   "affichage": "Yom tov",
+   "he": "יום טוב",
+   "sens": "jour de fête (et « bonne fête » chez les francophones)",
+   "themes": [
+    "fete"
+   ],
+   "variantes": [
+    "Yom tob"
+   ],
+   "seul": true,
+   "chant": "Yomme tov",
+   "chant_toutes": "Yomme tov",
+   "exemples": {
+    "kh": "Yomme tov",
+    "r": "Yomme tov",
+    "ch": "Yomme tov"
+   }
+  },
+  {
+   "affichage": "Bérakha",
+   "he": "ברכה",
+   "sens": "une bénédiction",
+   "themes": [
+    "vie",
+    "fete"
+   ],
+   "variantes": [
+    "Brakha",
+    "Bracha",
+    "Béra'ha",
+    "Berakha"
+   ],
+   "seul": true,
+   "note": "כ après voyelle : [χ]",
+   "chant": "Béra{h}a",
+   "chant_toutes": "Béra{h}a",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Bérakha",
+    "r": "Bérara",
+    "ch": "Béracha"
+   }
+  },
+  {
+   "affichage": "Mélekh",
+   "he": "מלך",
+   "sens": "roi",
+   "themes": [
+    "fete"
+   ],
+   "variantes": [
+    "Melech",
+    "Mélé'h"
+   ],
+   "seul": true,
+   "note": "ך final : [χ]",
+   "chant": "Mélè{h}",
+   "chant_toutes": "Mélè{h}",
+   "son_kh": [
+    "final"
+   ],
+   "exemples": {
+    "kh": "Mélèkh",
+    "r": "Mélèr",
+    "ch": "Mélèch"
+   }
+  },
+  {
+   "affichage": "Mitsva",
+   "he": "מצווה",
+   "sens": "un commandement, une bonne action",
+   "themes": [
+    "vie",
+    "bar_mitsva"
+   ],
+   "variantes": [
+    "Mitzvah",
+    "Mitsvah"
+   ],
+   "seul": true,
+   "chant": "Mitsva",
+   "chant_toutes": "Mitsva",
+   "exemples": {
+    "kh": "Mitsva",
+    "r": "Mitsva",
+    "ch": "Mitsva"
+   }
+  },
+  {
+   "affichage": "Tsédaka",
+   "he": "צדקה",
+   "sens": "le don aux plus démunis (la justice, le partage)",
+   "themes": [
+    "vie"
+   ],
+   "variantes": [
+    "Tzedakah",
+    "Tsedaka"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "chant": "Tsédaka",
+   "chant_toutes": "Tsédaka",
+   "exemples": {
+    "kh": "Tsédaka",
+    "r": "Tsédaka",
+    "ch": "Tsédaka"
+   }
+  },
+  {
+   "affichage": "Kippa",
+   "he": "כיפה",
+   "sens": "la calotte qu'on porte sur la tête",
+   "themes": [
+    "bar_mitsva"
+   ],
+   "variantes": [
+    "Kipa",
+    "Kippah"
+   ],
+   "seul": true,
+   "k_dur": true,
+   "chant": "Kippa",
+   "chant_toutes": "Kippa",
+   "exemples": {
+    "kh": "Kippa",
+    "r": "Kippa",
+    "ch": "Kippa"
+   }
+  },
+  {
+   "affichage": "Hévénou chalom alékhem",
+   "he": "הבאנו שלום עליכם",
+   "sens": "« Nous vous avons apporté la paix », chanson de fête très connue",
+   "themes": [
+    "fete",
+    "mariage"
+   ],
+   "variantes": [
+    "Hevenu shalom aleichem",
+    "Hévénou chalom alé'hem"
+   ],
+   "seul": true,
+   "chant": "Hévénou chalomme alé{h}ème",
+   "chant_toutes": "Hévénou chalomme alé{h}ème",
+   "son_kh": [
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Hévénou chalomme alékhème",
+    "r": "Hévénou chalomme alérème",
+    "ch": "Hévénou chalomme aléchème"
+   }
+  },
+  {
+   "affichage": "Hava naguila",
+   "he": "הבה נגילה",
+   "sens": "« Réjouissons-nous », la célèbre chanson de fête",
+   "themes": [
+    "fete",
+    "mariage"
+   ],
+   "variantes": [
+    "Hava nagila",
+    "Hava naguilah"
+   ],
+   "seul": true,
+   "chant": "Hava naguila",
+   "chant_toutes": "Hava naguila",
+   "exemples": {
+    "kh": "Hava naguila",
+    "r": "Hava naguila",
+    "ch": "Hava naguila"
+   }
+  },
+  {
+   "affichage": "Hiné ma tov ou-ma naïm",
+   "he": "הנה מה טוב ומה נעים",
+   "sens": "« Qu'il est bon et doux (d'être ensemble) » (Psaume 133)",
+   "themes": [
+    "fete",
+    "maman"
+   ],
+   "variantes": [
+    "Hine ma tov uma na'im",
+    "Hiné ma tov ouma naïm"
+   ],
+   "seul": true,
+   "chant": "Hiné ma tov ou-ma naïme",
+   "chant_toutes": "Hiné ma tov ou-ma naïme",
+   "exemples": {
+    "kh": "Hiné ma tov ou-ma naïme",
+    "r": "Hiné ma tov ou-ma naïme",
+    "ch": "Hiné ma tov ou-ma naïme"
+   }
+  },
+  {
+   "affichage": "Chévèt a'him gam ya'had",
+   "he": "שבת אחים גם יחד",
+   "sens": "« des frères réunis ensemble » (suite de Hiné ma tov)",
+   "themes": [
+    "fete",
+    "maman"
+   ],
+   "variantes": [
+    "Shevet achim gam yachad",
+    "Chevet a'him gam ya'had"
+   ],
+   "seul": true,
+   "chant": "Chévèt a{h}ime gamme ya{h}ad",
+   "chant_toutes": "Chévète a{h}ime gamme ya{h}ade",
+   "son_kh": [
+    "medial",
+    "medial"
+   ],
+   "exemples": {
+    "kh": "Chévèt akhime gamme yakhad",
+    "r": "Chévèt arime gamme yarad",
+    "ch": "Chévèt achime gamme yachad"
+   }
+  },
+  {
+   "affichage": "Amen",
+   "he": "אמן",
+   "sens": "amen, ainsi soit-il",
+   "themes": [
+    "fete"
+   ],
+   "variantes": [
+    "Amén"
+   ],
+   "seul": false,
+   "chant": "Amène",
+   "chant_toutes": "Amène",
+   "exemples": {
+    "kh": "Amène",
+    "r": "Amène",
+    "ch": "Amène"
+   }
+  },
+  {
+   "affichage": "Hallélouya",
+   "he": "הללויה",
+   "sens": "alléluia, louez Dieu",
+   "themes": [
+    "fete"
+   ],
+   "variantes": [
+    "Halleluya",
+    "Hallelujah"
+   ],
+   "seul": true,
+   "chant": "Hallélouya",
+   "chant_toutes": "Hallélouya",
+   "exemples": {
+    "kh": "Hallélouya",
+    "r": "Hallélouya",
+    "ch": "Hallélouya"
+   }
+  },
+  {
+   "affichage": "Chir",
+   "he": "שיר",
+   "sens": "une chanson",
+   "themes": [
+    "fete"
+   ],
+   "variantes": [
+    "Shir"
+   ],
+   "seul": true,
+   "chant": "Chir",
+   "chant_toutes": "Chir",
+   "exemples": {
+    "kh": "Chir",
+    "r": "Chir",
+    "ch": "Chir"
+   }
+  }
+ ],
+ "themes_note": "mots_cles : début de mot cherché dans la description repliée (sans accents, minuscules). Mots ambigus retirés (prénom Esther, cabane, déguisement, feu de joie, vendredi soir, hala, brit). titre : fin du titre des idées sur le site (« Des idées en hébreu pour un mariage »)."
+}

@@ -7,6 +7,33 @@ Toutes les exécutions sont en mode batch (nouvelle version qui s'arrête à la 
 | Date | Notebook (version) | GPU | Durée | Quota consommé | But | Résultat |
 |---|---|---|---|---|---|---|
 | 2026-12-05 | vocalia-sonde (v1) | T4 x2 | ~42 s (66 s avec file) | 0,01 h | Sonde de l'environnement | OK |
+| 2026-12-06 | vocalia-dev-chanson (v1) | T4 x2 | 289 s (file d'attente : 3 h 43, de 20:43 à 00:26 UTC) | ~0,08 h | M1 : chanson de 60 s, 2 candidates, LM d'ACE-Step pour les paroles | **Échec** : latents entièrement NaN en float16 (voir ci-dessous) |
+| 2026-12-06 | vocalia-dev-paroles-ministral (v1) | T4 x2 | 357 s (file d'attente : ~4 h, de 20:43 à ~00:39 UTC) | ~0,1 h | M2 : banc de paroles Ministral 3 8B, 3 descriptions × 2 essais | OK : 4 sur 6 passent les contrôles au premier essai |
+| 2026-12-06 | vocalia-dev-chanson (v3) | T4 x2 | 1 717 s (démarrage immédiat à 00:47 UTC) | ~0,48 h | M1 : même chanson, DiT en float32, LM sur la seconde T4, cache des poids attaché | **OK** : première chanson générée (60 s, 2 candidates) ; chargement des modèles anormalement lent (25 min, voir ci-dessous) |
+
+## M1 : premier essai de chanson sur T4 (2026-12-06)
+
+- **Temps** : installation d'ACE-Step 24 s ; poids 42 s (téléchargés depuis Hugging Face : le cache n'était pas attaché à ce notebook) ; chargement des modèles 99 s ; paroles et légende par le LM d'ACE-Step 33 s ; génération 91 s jusqu'à l'échec. Total 289 s.
+- **Échec** : « Generation produced NaN or Inf latents (shape=[2, 1500, 64], dtype=torch.float16, nan=192000) » : toutes les valeurs sont NaN. ACE-Step choisit float16 + attention « eager » sur les cartes d'avant Ampere ; ce réglage ne suffit pas sur T4. Le LM (bfloat16) a fonctionné.
+- **Correctif** (`kaggle/pipeline/acestep_env.py`) : DiT chargé en bfloat16 puis calcul en float32, LM sur la seconde T4, sonde qui journalise le premier sous-module à sortie non finie. Validation sur CPU en cours, puis nouvel essai sur T4.
+- **File d'attente** : 3 h 43 avant le démarrage, un samedi soir (jour de remise à zéro des quotas). Un notebook sans GPU démarre, lui, en moins de 5 s, même avec 16,8 Go de poids attachés (mesuré à 00:00 UTC).
+
+## M1 : chanson réussie sur T4, version 3 (2026-12-06)
+
+- **Correctif validé** : DiT chargé en bfloat16 puis calcul en float32 : latents finis, deux chansons de 60 s produites. Pics de VRAM : 13,6 Go sur la T4 n° 0 (DiT, encodeur de texte et VAE en float32), 8,3 Go sur la T4 n° 1 (LM bfloat16 puis Whisper). Décodage VAE par tuiles déclenché automatiquement (2,6 Go libres).
+- **Temps** : installation 25 s ; poids 2 s (liens vers le cache) ; **chargement des modèles 1 499 s** (DiT, encodeur et VAE : 9 min 36 ; LM 1.7B : 14 min) ; paroles et plan par le LM 29 s ; génération de 2 × 60 s en float32 : 112 s (diffusion ~16 s, le reste est le raisonnement du LM et le décodage) ; contrôles Whisper 40 s ; MP3 10 s. Total 28 min 37.
+- **Lecture du cache lente** : le chargement depuis la sortie montée d'un autre notebook (`/kaggle/input`, lecture dispersée par mmap) prend 25 min, contre 99 s en v1 avec des poids téléchargés depuis Hugging Face vers le disque local. Mesure du débit du disque monté en cours (notebook sans GPU `vocalia-sonde-lecture`), puis choix : copie séquentielle vers `/tmp` ou téléchargement depuis Hugging Face.
+- **Contrôles** : candidate 1 : rappel Whisper 0,28 (refusée, « paroles peu intelligibles ») ; candidate 2 : rappel 0,50, WER 0,54 (retenue). Silence 2,8 %, crête −2,5 dBFS, sonie −12,6 LUFS avant normalisation. Whisper invente des passages (« Sous-titres par … », hallucination classique) : le rappel sous-estime l'intelligibilité. **Jonathan doit écouter** `chanson.mp3` sur Kaggle pour juger.
+- **Paroles du LM d'ACE-Step** (mode description, sans Ministral) : elles ignorent la description (« Lucie, 60 ans, jardin, roses, Bretagne » devient « Marjolène », une liste de prénoms inventés et une adresse « 67e rue de Brumé »). Cela confirme la décision M2 : en production, les paroles viennent de Ministral (étape paroles, validées par la mère), et le LM d'ACE-Step ne sert qu'au plan musical.
+
+## M2 : banc de paroles Ministral 3 8B (2026-12-06)
+
+- **Modèle** : Ministral 3 8B Instruct (BF16 chargé en float16, réparti sur les deux T4 : 9,1 Go de pic sur chacune). Poids téléchargés depuis Hugging Face (cache non attaché à ce notebook). Chargement 149 s.
+- **Vitesse** : 11,2 à 11,8 jetons/s. Paroles standard (~3 min) : 390 à 560 jetons, 33 à 48 s. Chanson pour enfant (courte) : 220 à 240 jetons, ~20 s.
+- **Contrôles automatiques** : 4 sur 6 passent au premier essai. Échecs : « pas de refrain » (une seule section `[Verse]`) et « trop de vers longs » (18 vers de plus de 12 syllabes). En production, une proposition refusée est réécrite (3 essais).
+- **Qualité** (lecture) : français correct et personnalisé (prénoms, jardin, tartes, train, chien), refrain répété à l'identique ; rimes faibles (taux 0,17 à 0,58), quelques maladresses (« Dance » en anglais, images incohérentes), un `---` parasite avant la première section.
+- **À corriger** : transformers signale une expression régulière incorrecte dans le tokenizer de Ministral (« set `fix_mistral_regex=True` ») : à passer au chargement (`lyrics.py`), puis comparer.
+- Comparaison avec le LM d'ACE-Step et avec Qwen3-8B (hébreu) : bancs suivants, dès qu'une T4 se libère.
 
 ## Caches de poids (sessions sans GPU, hors quota GPU)
 
@@ -19,6 +46,7 @@ Chaque cache est la sortie d'un notebook sans GPU, montée ensuite en entrée (`
 | 2026-12-05 | vocalia-poids-video-haut | Wan 2.2 I2V A14B « bruit fort » GGUF Q4_K_M + LoRA lightx2v 4 étapes + umt5-xxl fp8 | 17,6 Go | 60 s | ~5 min |
 | 2026-12-05 | vocalia-poids-video-bas | Wan 2.2 I2V A14B « bruit faible » GGUF Q4_K_M + LoRA lightx2v + VAE Wan 2.1 | 11,1 Go | 32 s | ~5 min |
 | 2026-12-05 | vocalia-poids-images | FLUX.2 [klein] 4B + Qwen3-4B + VAE FLUX.2 (format ComfyUI) | 16,1 Go | 44 s | ~12 min |
+| 2026-12-05 | vocalia-poids-qwen3 | Qwen3-8B (bf16, candidat pour les chansons entièrement en hébreu) | 16,4 Go | 42 s | ~12 min (22:23 → 22:35 UTC) |
 
 ## Environnement Kaggle mesuré (2026-12-05, sonde v1)
 

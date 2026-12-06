@@ -28,11 +28,12 @@ Parcours utilisateur :
    - Style en boutons : variété française, pop, ballade, rock, rap, électro, jazz, gospel, chanson pour enfant, etc.
    - Voix : femme, homme, duo.
    - Durée : courte (environ 1 min) ou standard (environ 3 min).
-   - Langue : français par défaut.
+   - Langue : français par défaut ; aussi hébreu, anglais, espagnol, italien, allemand, portugais.
+   - Quelques mots d'une autre langue (hébreu, anglais, espagnol, italien, arabe, yiddish) glissés dans la chanson, seulement si elle le demande (bouton ou description, par exemple « une chanson sur Hanouka avec quelques mots d'hébreu »). Aucune expression imposée. La prononciation doit être juste : le ח guttural (« 'Hanouka », pas « Anouka »), et les pièges semblables.
    - Une ou quelques phrases qu'elle aimerait entendre dans la chanson (Vocalia écrit le reste autour, en les gardant mot pour mot).
    - Case « J'écris mes propres paroles » avec une zone de texte (option secondaire : rares sont ceux qui écrivent tout).
 3. **Paroles proposées** : elle peut les garder, les modifier ou en demander d'autres, puis valider.
-4. **Génération de la chanson** : elle l'écoute sur le site et peut la télécharger.
+4. **Génération de la chanson** : elle l'écoute sur le site et peut la télécharger. Les paroles suivent la chanson (le vers chanté est mis en évidence) et toucher un vers fait aller à ce moment de la chanson.
 5. **Créer le clip** à partir d'une chanson :
    - Description du clip optionnelle. Si vide, le storyboard se base sur la description et les paroles de la chanson.
    - Style visuel en boutons : réaliste, dessin animé, aquarelle, 3D, rétro, etc.

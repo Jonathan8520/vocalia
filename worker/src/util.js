@@ -57,3 +57,36 @@ export function clampText(v, max) {
 export function oneOf(v, allowed, fallback) {
   return allowed.includes(v) ? v : fallback;
 }
+
+// ---------- noms des fichiers téléchargés ----------
+// Signes de voyelles et de cantillation hébreux (nikoud ; le maqaf U+05BE est traité à part) et voyelles
+// arabes : retirés du nom de fichier, qui reste lisible sans eux et plus simple à retrouver.
+const RTL_MARKS = /[\u0591-\u05BD\u05BF-\u05C7\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]/g;
+const toWords = (s) => s.split(/[\s_-]+/).filter(Boolean).join('-');
+
+// Deux noms pour un téléchargement : `unicode` garde le vrai titre (accents, hébreu, arabe), `ascii` sert aux
+// navigateurs qui ne lisent que filename="…" (en-têtes HTTP limités à Latin-1). Un titre qui n'est pas en
+// lettres latines donne le nom de repli en ASCII plutôt qu'un titre amputé ; un titre vide, le repli partout.
+// Ne garde que lettres, chiffres, « - » et « _ » : ni caractère de contrôle bidirectionnel (U+202E…), ni
+// chemin, ni ponctuation réservée par Windows.
+export function downloadNames(title, fallback = 'Vocalia') {
+  const clean = String(title || '').normalize('NFC')
+    .replace(/\u05BE/g, ' ') // maqaf : trait d'union hébreu
+    .replace(RTL_MARKS, '')
+    .replace(/\p{M}/gu, '') // signes combinants restants (après NFC, les accents latins sont déjà composés)
+    .replace(/[^\p{L}\p{N}_-]+/gu, ' ');
+  const unicode = toWords(Array.from(toWords(clean)).slice(0, 60).join('')) || fallback;
+  const latinOnly = !/[^\p{Script=Latin}\p{N}_-]/u.test(unicode);
+  const folded = unicode.replace(/œ/g, 'oe').replace(/Œ/g, 'OE').replace(/æ/g, 'ae').replace(/Æ/g, 'AE').replace(/ß/g, 'ss')
+    .normalize('NFD').replace(/\p{M}/gu, '').replace(/[^A-Za-z0-9_-]+/g, ' ');
+  const ascii = (latinOnly && toWords(folded)) || fallback;
+  return { unicode, ascii };
+}
+
+// En-tête Content-Disposition (RFC 6266 et RFC 5987) : valeur 100 % ASCII, donc acceptée par Headers.set().
+export function contentDisposition(title, ext, fallback) {
+  const { unicode, ascii } = downloadNames(title, fallback);
+  const e = String(ext || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
+  const star = encodeURIComponent(`${unicode}.${e}`).replace(/['()*!]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${ascii}.${e}"; filename*=UTF-8''${star}`;
+}

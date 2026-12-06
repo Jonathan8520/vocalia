@@ -44,4 +44,6 @@ SESSION_VERSION = "1"
 # Adresse publique de l'API (proxy Pages) : sert aux liens signés que les notebooks Kaggle téléchargent.
 PUBLIC_API_BASE = "https://vocalia-api.pages.dev"
 # PIPELINE_REF (commit du pipeline Kaggle) est fixé au déploiement : voir scripts/deploy.sh.
+# PRON_HET (facultatif) : graphie du ח (son « kh ») chantée par ACE-Step, transmise au job chanson en
+# params.pron.het une fois choisie par le banc d'essai de prononciation. Absente : défaut du pipeline.
 # Secrets (wrangler secret put) : KAGGLE_API_TOKEN, KAGGLE_USERNAME, SESSION_SECRET, SITE_PASSWORD_HASH.

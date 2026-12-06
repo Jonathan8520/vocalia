@@ -15,6 +15,8 @@ def main(params):
         from .lyrics import run
     elif kind == "clip":
         from .clip import run
+    elif kind == "pron_bench":
+        from .pron_bench import run
     elif kind == "video_bench":
         from .video_bench import run
     elif kind == "warmup":
@@ -25,4 +27,5 @@ def main(params):
 
 
 if __name__ == "__main__":
-    main(json.load(open(sys.argv[1])))
+    with open(sys.argv[1], encoding="utf-8") as f:
+        main(json.load(f))

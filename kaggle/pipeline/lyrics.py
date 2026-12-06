@@ -2,14 +2,25 @@
 
 Moteur par défaut : Ministral 3 8B Instruct (Apache 2.0, français natif), en float16 réparti sur les deux T4.
 Moteur « acestep » : le LM 1.7B intégré à ACE-Step (mode description), gardé pour la comparaison M2.
-Type « lyrics_bench » : plusieurs descriptions d'un coup, pour comparer les moteurs (aucune donnée réelle)."""
-import os
+Moteur « qwen3 » : Qwen3-8B (Apache 2.0, hébreu et yiddish dans ses langues officielles), à comparer pour
+les chansons en hébreu (Ministral n'annonce pas l'hébreu) ; seulement sur demande (banc d'essai).
+Type « lyrics_bench » : plusieurs descriptions d'un coup, pour comparer les moteurs (aucune donnée réelle).
+
+Langues : request.language (langue chantée, dont l'hébreu en alphabet hébreu sans nikoud) et request.mix
+(langue dont on glisse quelques mots, translittérés en lettres latines dans une chanson en langue latine), choisi
+sur le site ou déduit de la description par le Worker (« quelques mots d'hébreu »). Sans mix, aucun mot étranger
+n'est demandé. Avec mix : 1 à 3 expressions courtes, choisies par le parolier selon le thème de la description dans
+une liste fermée (lexique hébreu de pronounce.py pour l'hébreu, fêtes juives comprises) ; aucune n'est imposée.
+Voir langs.py et pronounce.py (graphie chantée)."""
 import re
 import time
 
 from . import styles
-from .common import find_input_dir, gpu_report, log, peak_vram_gb
+from .common import find_input_dir, gpu_report, local_copy, log, peak_vram_gb
+from .langs import (NAMES_FR, TRANSLITERATED, find_idea, language_of, mix_ideas, mix_of, script, spelling,
+                    theme_example)
 from .lyricsmetrics import analyze, normalize_tags, verdict
+from .textnorm import text_script
 
 REPO = "mistralai/Ministral-3-8B-Instruct-2512-BF16"
 CACHE_NAME = "ministral-3-8b"
@@ -17,7 +28,7 @@ PATTERNS = ["model-*.safetensors", "model.safetensors.index.json", "config.json"
             "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "chat_template.jinja",
             "processor_config.json"]
 
-LANGS = {"fr": "français", "en": "anglais", "es": "espagnol", "it": "italien", "de": "allemand", "pt": "portugais"}
+LANGS = {k: NAMES_FR[k] for k in ("fr", "en", "es", "it", "de", "pt", "he")}  # langues chantées
 VOICE_FR = {"femme": "une chanteuse", "homme": "un chanteur", "duo": "un duo homme et femme"}
 STYLE_FR = {"variete": "variété française", "pop": "pop", "ballade": "ballade", "rock": "pop rock", "rap": "rap",
             "electro": "électro-pop", "jazz": "jazz", "gospel": "gospel", "enfant": "chanson pour enfant",
@@ -29,7 +40,7 @@ STRUCTURES = {
                 "[Bridge] (4 vers), [Chorus] (identique), [Outro] (2 vers)",
 }
 
-SYSTEM = """Tu es un parolier professionnel. Tu écris des chansons personnalisées, chaleureuses et sincères, offertes à des proches (anniversaire, mariage, enfant, fête, souvenir).
+SYSTEM_HEAD = """Tu es un parolier professionnel. Tu écris des chansons personnalisées, chaleureuses et sincères, offertes à des proches (anniversaire, mariage, enfant, fête, souvenir).
 
 Règles d'écriture :
 - Des vers courts et chantables : 6 à 10 syllabes, avec un nombre de syllabes proche d'un vers à l'autre à la même place.
@@ -39,21 +50,107 @@ Règles d'écriture :
 - Si la description manque de détails, reste universel et touchant, sans inventer de faits précis (âges, dates, lieux).
 - Un vocabulaire simple, naturel, de tous les jours. Pas de vulgarité.
 - Les balises de section sont en anglais, seules sur leur ligne : [Verse 1], [Chorus], [Verse 2], [Bridge], [Outro]. Une ligne vide entre les sections.
-- Pas de majuscules pour crier, pas d'émojis, pas de numéros de vers, pas de didascalies, pas de commentaire.
+- Pas de majuscules pour crier, pas d'émojis, pas de numéros de vers, pas de didascalies, pas de commentaire."""
+
+SYSTEM_FORMAT = """
 
 Réponds exactement dans ce format, sans rien d'autre :
-TITRE: <titre court, 2 à 6 mots>
-MUSIQUE: <description musicale en anglais, moins de 200 caractères : genre, instruments, ambiance, tempo, voix>
+TITRE: <titre court, 2 à 6 mots{title}>
+MUSIQUE: <description musicale en anglais, moins de 200 caractères : genre, instruments, ambiance, tempo, voix>{expressions}
 PAROLES:
-<les paroles>"""
+<les paroles>{translation}"""
+
+HEBREW_RULES = [
+    "- Les paroles sont entièrement en hébreu moderne courant, celui qu'on parle aujourd'hui en Israël : simple, "
+    "naturel, jamais une traduction mot à mot du français.",
+    "- Écris en alphabet hébreu SANS nikoud (sans points-voyelles) ni signes de cantillation. Les balises restent en "
+    "anglais. Un rare mot étranger s'écrit en lettres latines.",
+    "- Soigne les accords de genre et de nombre : « tu », les verbes et les adjectifs changent selon qu'on s'adresse "
+    "à un homme ou à une femme (אתה / את) et selon qui chante (אני אוהב / אני אוהבת).",
+    "- Le titre est en français. Après les paroles, donne leur traduction en français, vers par vers, avec les mêmes "
+    "balises, pour que la personne qui offre la chanson comprenne chaque mot.",
+    "- La ligne MUSIQUE ne parle pas de la langue des paroles (elle est ajoutée automatiquement).",
+]
+
+
+def _mix_rules(language, mix, description=""):
+    lang, name = NAMES_FR[language], NAMES_FR[mix]
+    rules = [
+        f"- Mélange de langues : la chanson est en {lang}, avec seulement quelques mots en {name} : 1 à 3 expressions "
+        f"courtes (1 à 4 mots) ou quelques mots isolés. Jamais plus d'une expression par vers, et au plus un vers sur "
+        f"quatre en contient une. Tout le reste est en {lang}.",
+        f"- Aucune expression n'est imposée : choisis celles qui vont avec le thème et l'occasion de la chanson (une "
+        f"fête, un anniversaire, un mariage...), dans la liste donnée.",
+        f"- Place l'expression en début ou en fin de vers ; un vers voisin, en {lang}, en donne le sens ou le "
+        f"prolonge{theme_example(mix, language, description)}, et rime avec elle quand c'est possible.",
+    ]
+    if script(mix) == "latin":
+        rules.append("- Écris ces expressions avec leur orthographe d'origine, en lettres latines.")
+    elif language == "he":
+        rules.append("- Écris ces expressions en alphabet hébreu, comme on les écrit couramment en hébreu, avec la "
+                     "graphie de la liste.")
+    else:
+        kh = " (« 'h » note le son guttural « kh » du ח)" if mix in ("he", "yi") else ""
+        rules.append(f"- Écris ces expressions en lettres latines, comme elles se prononcent en {lang}, avec la graphie "
+                     f"exacte de la liste, apostrophes comprises{kh} ; jamais en alphabet hébreu ou arabe (la voix ne "
+                     f"saurait pas les lire).")
+    return rules
+
+
+def system_prompt(language="fr", mix="", description=""):
+    """Prompt système du parolier. En français sans mélange : exactement le prompt mesuré en M2 (SYSTEM)."""
+    rules = []
+    if language == "he":
+        rules += HEBREW_RULES
+    elif language != "fr":
+        lang = NAMES_FR.get(language, "français")
+        rules += [f"- Les paroles sont entièrement en {lang} : une langue naturelle et idiomatique, comme l'écrirait un "
+                  f"parolier dont c'est la langue maternelle, jamais une traduction mot à mot du français. Les rimes et "
+                  f"le rythme suivent l'usage de cette langue.",
+                  "- La ligne MUSIQUE ne parle pas de la langue des paroles (elle est ajoutée automatiquement)."]
+    if mix:
+        rules += _mix_rules(language, mix, description)
+    fmt = SYSTEM_FORMAT.format(
+        title=", en français" if language == "he" else "",
+        expressions=(f"\nEXPRESSIONS: <les expressions en {NAMES_FR[mix]} utilisées, telles qu'écrites dans les "
+                     f"paroles, séparées par « | »>") if mix else "",
+        translation=("\nTRADUCTION:\n<la traduction française des paroles, vers par vers, avec les mêmes balises>"
+                     if language == "he" else ""),
+    )
+    return SYSTEM_HEAD + "".join("\n" + r for r in rules) + fmt
+
+
+SYSTEM = system_prompt("fr")
+
+
+def _phrase_for_song(phrase, language):
+    """Phrase imposée telle que le parolier doit l'écrire, et une consigne d'écriture éventuelle.
+    Une expression connue passe dans l'écriture de la chanson (« גם זו לטובה » -> « Gam zou lé-tova » dans une
+    chanson en français, et l'inverse dans une chanson en hébreu). Une phrase inconnue en alphabet hébreu ou arabe,
+    dans une chanson en lettres latines, est à translittérer par le parolier."""
+    target, sc = script(language), text_script(phrase)
+    if sc == target:
+        return phrase, ""
+    it = find_idea(phrase)
+    if it and text_script(spelling(it, language)) == target:
+        return spelling(it, language), ""
+    if sc == "latin":
+        return phrase, ""  # mots en lettres latines dans une chanson en hébreu : gardés tels quels
+    if target == "hebrew":
+        return phrase, "écris-la en alphabet hébreu"
+    return phrase, f"écris-la en lettres latines, comme elle se prononce en {NAMES_FR.get(language, 'français')}"
 
 
 def brief(p):
     """Message utilisateur pour le LLM à partir des choix du site."""
-    lang = LANGS.get(p.get("language") or "fr", "français")
+    language, mix = language_of(p), mix_of(p)
+    lang = LANGS.get(language, "français")
     dur = p.get("duration") or "standard"
-    lines = [f"Écris une chanson en {lang}."]
     desc = (p.get("description") or "").strip()
+    if mix:
+        lines = [f"Écris une chanson en {lang}, avec quelques mots en {NAMES_FR[mix]} glissés ici ou là."]
+    else:
+        lines = [f"Écris une chanson en {lang}."]
     lines.append(f"Ce que je veux : {desc}" if desc else "Pas de consigne particulière : une chanson joyeuse et tendre sur la famille.")
     if p.get("style") in STYLE_FR:
         lines.append(f"Style musical : {STYLE_FR[p['style']]}.")
@@ -63,8 +160,26 @@ def brief(p):
     lines.append(f"Structure exacte : {STRUCTURES.get(dur, STRUCTURES['standard'])}.")
     phrases = [x.strip() for x in (p.get("phrases") or []) if x and x.strip()][:6]
     if phrases:
+        items, senses = [], []
+        for x in phrases:
+            text, note = _phrase_for_song(x, language)
+            items.append(f"- {text}" + (f" ({note})" if note else ""))
+            it = find_idea(x)
+            if it and it["lang"] != language:
+                senses.append(f"« {text} » : {it['sens']}")
         lines.append("Phrases imposées : place chacune de ces phrases MOT POUR MOT dans les paroles, de préférence dans le refrain, "
-                     "et fais rimer les vers autour avec elles :\n" + "\n".join(f"- {x}" for x in phrases))
+                     "et fais rimer les vers autour avec elles :\n" + "\n".join(items))
+        if senses:
+            lines.append("Sens des expressions étrangères : " + " ; ".join(senses) + ".")
+    if mix:
+        closed = mix in TRANSLITERATED
+        salt = "|".join([desc, *[str(t) for t in (p.get("avoid") or [])]])  # d'autres paroles : d'autres idées
+        lines.append(f"Mots en {NAMES_FR[mix]} "
+                     + ("possibles, selon le thème de la chanson (choisis-en 1 à 3, uniquement dans cette liste ou "
+                        "parmi les phrases imposées, avec cette graphie exacte ; aucun en particulier n'est imposé)"
+                        if closed else "possibles, selon le thème de la chanson (par exemple ; aucun en particulier n'est imposé)")
+                     + " :\n" + "\n".join(f"- {spelling(it, language)} : {it['sens']}"
+                                           for it in mix_ideas(mix, language, desc, salt=salt)))
     avoid = [t for t in (p.get("avoid") or []) if t][:5]
     if avoid:
         lines.append("Propose quelque chose de nouveau, différent de ces versions déjà proposées : " + ", ".join(f"« {t} »" for t in avoid) + ".")
@@ -72,51 +187,82 @@ def brief(p):
 
 
 def parse(text):
-    """Extrait titre, description musicale et paroles de la réponse du LLM (tolérant)."""
+    """Extrait titre, description musicale et paroles de la réponse du LLM (tolérant).
+    Facultatif : « EXPRESSIONS: a | b » (expressions du mélange) et un bloc « TRADUCTION: » après les paroles
+    (chanson en hébreu) ; clés « expressions » et « translation », absentes si vides."""
     text = text.replace("\r\n", "\n").strip()
     text = re.sub(r"^```[a-z]*\n|\n```$", "", text)
     title = re.search(r"^\**\s*TITRE\s*\**\s*:\s*(.+)$", text, re.M | re.I)
     music = re.search(r"^\**\s*MUSIQUE\s*\**\s*:\s*(.+)$", text, re.M | re.I)
+    expr = re.search(r"^\**\s*EXPRESSIONS?\s*\**\s*:[ \t]*(.*)$", text, re.M | re.I)
+    trad = re.search(r"^\**\s*TRADUCTION\s*\**\s*:[ \t]*\n?(.*)$", text, re.M | re.I | re.S)
+    translation = ""
+    if trad:
+        translation = trad.group(1)
+        text = text[:trad.start()]
     lyr = re.search(r"^\**\s*PAROLES\s*\**\s*:\s*\n?(.*)$", text, re.M | re.I | re.S)
     lyrics = lyr.group(1) if lyr else text
     lyrics = "\n".join(l for l in lyrics.split("\n") if not re.match(r"^\s*(TITRE|MUSIQUE)\s*:", l, re.I))
+    if expr:
+        lyrics = "\n".join(l for l in lyrics.split("\n") if not re.match(r"^\W*EXPRESSIONS?\W*:", l, re.I))
+        translation = "\n".join(l for l in translation.split("\n") if not re.match(r"^\W*EXPRESSIONS?\W*:", l, re.I))
     lyrics = re.sub(r"\*\*|__", "", lyrics)
     clean = lambda s: s.strip().strip("*« »\"'").strip()
-    return {
+    out = {
         "title": clean(title.group(1))[:80] if title else "",
         "caption": clean(music.group(1))[:300] if music else "",
         "lyrics": normalize_tags(lyrics),
     }
+    expressions = [clean(x) for x in re.split(r"[|;]", expr.group(1))] if expr else []
+    expressions = [x for x in expressions if x and len(x) <= 60 and not re.fullmatch(r"(aucune?|none|-|néant)", x, re.I)]
+    if expressions:
+        out["expressions"] = expressions[:6]
+    translation = normalize_tags(re.sub(r"\*\*|__", "", translation)).strip()
+    if translation:
+        out["translation"] = translation[:4000]
+    return out
+
+
+def _weights(cache_name, repo, patterns):
+    """Dossier des poids : cache Kaggle privé s'il est monté, sinon téléchargement depuis Hugging Face."""
+    path = find_input_dir(cache_name)
+    if path:
+        return local_copy(path, "/tmp/vocalia/" + cache_name), "cache"
+    from huggingface_hub import snapshot_download
+    path = "/tmp/vocalia/" + cache_name
+    snapshot_download(repo, local_dir=path, allow_patterns=patterns)
+    return path, "huggingface"
+
+
+def _max_memory():
+    import torch
+    mem = {i: "14GiB" for i in range(torch.cuda.device_count())}
+    mem["cpu"] = "24GiB"
+    return mem
 
 
 class Ministral:
     name = "ministral-3-8b"
+    template_kwargs = {}
 
     def __init__(self):
         import torch
         from transformers import AutoTokenizer, Mistral3ForConditionalGeneration
-        path = find_input_dir(CACHE_NAME)
-        self.source = "cache"
-        if not path:
-            from huggingface_hub import snapshot_download
-            path = "/tmp/vocalia/" + CACHE_NAME
-            self.source = "huggingface"
-            snapshot_download(REPO, local_dir=path, allow_patterns=PATTERNS)
+        path, self.source = _weights(CACHE_NAME, REPO, PATTERNS)
         self.tok = AutoTokenizer.from_pretrained(path)
-        n = torch.cuda.device_count()
-        mem = {i: "14GiB" for i in range(n)}
-        mem["cpu"] = "24GiB"
-        self.model = Mistral3ForConditionalGeneration.from_pretrained(path, dtype=torch.float16, device_map="auto", max_memory=mem)
+        self.model = Mistral3ForConditionalGeneration.from_pretrained(path, dtype=torch.float16, device_map="auto",
+                                                                      max_memory=_max_memory())
         self.model.eval()
 
     def generate(self, system, user, temperature=0.8, max_new_tokens=900):
         import torch
         msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        kw = dict(add_generation_prompt=True, return_tensors="pt", return_dict=True, **self.template_kwargs)
         try:
-            enc = self.tok.apply_chat_template(msgs, add_generation_prompt=True, return_tensors="pt", return_dict=True)
+            enc = self.tok.apply_chat_template(msgs, **kw)
         except Exception:
             msgs = [{"role": m["role"], "content": [{"type": "text", "text": m["content"]}]} for m in msgs]
-            enc = self.tok.apply_chat_template(msgs, add_generation_prompt=True, return_tensors="pt", return_dict=True)
+            enc = self.tok.apply_chat_template(msgs, **kw)
         enc = {k: v.to(self.model.device) for k, v in enc.items()}
         t = time.time()
         with torch.inference_mode():
@@ -128,10 +274,30 @@ class Ministral:
                                                                 "tokens_per_s": round(new.shape[0] / max(dt, 1e-3), 1)}
 
     def write(self, p, temperature=0.8):
-        text, stats = self.generate(SYSTEM, brief(p), temperature=temperature)
+        language, mix = language_of(p), mix_of(p)
+        system = system_prompt(language, mix, p.get("description") or "")
+        # L'hébreu coûte environ deux fois plus de jetons, et la traduction française s'ajoute aux paroles.
+        text, stats = self.generate(system, brief(p), temperature=temperature,
+                                    max_new_tokens=1800 if language == "he" else 900)
         r = parse(text)
         r["raw"] = text
         return r, stats
+
+
+class Qwen3(Ministral):
+    """Qwen3-8B (Apache 2.0) sans mode réflexion ; candidat pour l'hébreu, à comparer en banc d'essai."""
+    name = "qwen3-8b"
+    template_kwargs = {"enable_thinking": False}
+
+    def __init__(self):
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        path, self.source = _weights("qwen3-8b", "Qwen/Qwen3-8B",
+                                     ["*.safetensors", "*.json", "merges.txt", "vocab.json", "LICENSE"])
+        self.tok = AutoTokenizer.from_pretrained(path)
+        self.model = AutoModelForCausalLM.from_pretrained(path, dtype=torch.float16, device_map="auto",
+                                                          max_memory=_max_memory())
+        self.model.eval()
 
 
 class AceStepLM:
@@ -146,12 +312,14 @@ class AceStepLM:
 
     def write(self, p, temperature=0.85):
         from acestep.inference import create_sample
-        q = styles.query(p.get("description", ""), p.get("style"), p.get("voice"), p.get("duration", "standard"))
-        phrases = [x for x in (p.get("phrases") or []) if x]
+        language, mix = language_of(p), mix_of(p)
+        q = styles.query(p.get("description", ""), p.get("style"), p.get("voice"), p.get("duration", "standard"),
+                         language, mix)
+        phrases = [_phrase_for_song(x.strip(), language)[0] for x in (p.get("phrases") or []) if x and x.strip()]
         if phrases:
             q = (q + " Les paroles doivent contenir mot pour mot : " + " / ".join(phrases))[:1000]
         t = time.time()
-        s = create_sample(self.llm, query=q, instrumental=False, vocal_language=p.get("language", "fr"), temperature=temperature)
+        s = create_sample(self.llm, query=q, instrumental=False, vocal_language=language, temperature=temperature)
         dt = round(time.time() - t, 1)
         if not s.success:
             raise RuntimeError(f"create_sample : {s.error}")
@@ -161,17 +329,18 @@ class AceStepLM:
 
 
 def _engine(name):
-    return AceStepLM() if name == "acestep" else Ministral()
+    return {"acestep": AceStepLM, "qwen3": Qwen3}.get(name, Ministral)()
 
 
 def write_checked(engine, p, tries=3):
     """Écrit des paroles et les contrôle ; recommence (un peu plus sage) si la structure est ratée."""
     attempts = []
     best = None
+    language, mix = language_of(p), mix_of(p)
     for i in range(tries):
         r, stats = engine.write(p, temperature=max(0.5, 0.8 - 0.15 * i)) if isinstance(engine, Ministral) else engine.write(p)
-        m = analyze(r["lyrics"], p.get("language", "fr"), p.get("phrases"))
-        v = verdict(m, p.get("duration", "standard"), p.get("language", "fr"))
+        m = analyze(r["lyrics"], language, p.get("phrases"), mix, r.get("expressions") or ())
+        v = verdict(m, p.get("duration", "standard"), language)
         attempts.append({"metrics": m, "verdict": v, "stats": stats})
         log("Paroles :", engine.name, v, m)
         if best is None or (v["pass"] and not best[2]["pass"]):
@@ -200,7 +369,8 @@ def run(job):
                 job.start(f"paroles_{name}")
                 (r, m, v), attempts = write_checked(engine, q, tries=1)
                 job.stop(f"paroles_{name}")
-                out.append({"name": name, "brief": brief(q), **{k: r.get(k) for k in ("title", "caption", "lyrics", "raw")},
+                out.append({"name": name, "brief": brief(q),
+                            **{k: r.get(k) for k in ("title", "caption", "lyrics", "translation", "expressions", "raw")},
                             "metrics": m, "verdict": v, "stats": attempts[-1]["stats"]})
         job.result["meta"]["bench"] = out
         job.result["meta"]["vram_pic_go"] = peak_vram_gb()
@@ -211,7 +381,12 @@ def run(job):
     job.stop("ecriture")
     if not r["lyrics"].strip():
         raise RuntimeError("Paroles vides")
-    cap = styles.caption(p.get("style"), p.get("voice"), r.get("caption") or None, p.get("language", "fr"))
+    cap = styles.caption(p.get("style"), p.get("voice"), r.get("caption") or None, language_of(p), mix_of(p))
     job.result["qa"] = {"metrics": m, "verdict": v, "attempts": attempts}
     job.result["meta"].update({"title": r.get("title") or "", "lyrics": r["lyrics"], "caption": cap,
                                "bpm": r.get("bpm"), "keyscale": r.get("keyscale"), "vram_pic_go": peak_vram_gb()})
+    # Chanson en hébreu : traduction française à montrer sous les paroles ; mélange : expressions utilisées.
+    if r.get("translation"):
+        job.result["meta"]["translation"] = r["translation"]
+    if m.get("mix_expressions"):
+        job.result["meta"]["mix_expressions"] = m["mix_expressions"]
