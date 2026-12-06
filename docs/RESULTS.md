@@ -17,6 +17,7 @@ Toutes les exécutions sont en mode batch (nouvelle version qui s'arrête à la 
 | 2026-12-06 | vocalia-dev-pron (v1) | T4 x2 | 969 s (file d'attente : 3 h 05, de 02:43 à 05:48 UTC) | ~0,27 h | Banc `pron_bench` : graphie chantée du ח, 9 chansons de 48 s | **OK** : « kh » retenu (D18), voir « Prononciation du ח » ci-dessous |
 | 2026-12-06 | vocalia-c-… (paroles de la chanson test de 3 min, lancé par le Worker) | T4 x2 | ~7 min de session (file d'attente : **4 h 55**, de 03:23 à ~08:18 UTC) | ~0,12 h | Chanson standard de bout en bout depuis le site | **OK** : paroles prêtes à ~08:25 UTC |
 | 2026-12-06 | vocalia-dev-paroles-acestep (v1) | T4 x2 | 403 s (file d'attente : ~4 min, de 08:25 à 08:29 UTC) | ~0,11 h | M2 : LM d'ACE-Step (1.7B, mode description) sur les 3 descriptions du banc Ministral | **Écarté** : 1 essai sur 6 passe (voir « M2 : LM d'ACE-Step » ci-dessous) |
+| 2026-12-06 | vocalia-dev-paroles-cpu (v1) | **sans GPU** (CPU, 4 processeurs) | 994 s (démarrage immédiat à 08:37 UTC) | 0 h GPU | M2 et B5 : Ministral 3 8B en GGUF Q4_K_M (llama.cpp) sur CPU, même banc que la version GPU | **OK** : 5 sur 6 passent, 3,4 jetons/s ; retenu pour les paroles (D20) |
 
 ## M1 : premier essai de chanson sur T4 (2026-12-06)
 
@@ -145,6 +146,23 @@ Notebook `vocalia-dev-paroles-acestep` (v1), T4 x2, même banc que Ministral : 3
 - **Personnalisation** : les prénoms et les détails donnés sont presque toujours ignorés : « Monique » devient « Marianne et Gérard », Camille et Thomas deviennent « Claudia », « Titi » et « Pénus », Léo et ses dinosaures deviennent « Je suis l'Allemagne » ou « Haïti est un petit village » répété quatre fois.
 - **Langue** : fautes (« travaille », « résigé ») et vers sans sens. Une chanson pour enfant contient un mot grossier (« On se couvre de merde… ») : inacceptable.
 - **Décision** : Ministral reste le parolier (D19). Le LM d'ACE-Step garde seulement son rôle dans la génération musicale (codes audio).
+
+## Paroles sur CPU : Ministral 3 8B en GGUF (2026-12-06)
+
+Notebook `vocalia-dev-paroles-cpu` (v1), **sans GPU**, même banc que Ministral sur GPU (3 descriptions, 2 essais chacune). Code au commit `ec86c27`. Modèle : `mistralai/Ministral-3-8B-Instruct-2512-GGUF`, fichier Q4_K_M (5,2 Go), téléchargé depuis Hugging Face (pas encore de cache). Moteur : llama-cpp-python 0.3.38, roue CPU précompilée.
+
+- **Démarrage** : session « running » dès la poussée, alors que les deux places GPU du compte étaient prises.
+- **Chargement** : 80 s, installation de llama.cpp et téléchargement du GGUF compris ; ouverture du modèle 6,7 s.
+- **Fils** : 3,30 jetons/s avec 4 fils, 2,47 avec 2. Retenu : 4.
+- **Vitesse** : 3,35 à 3,40 jetons/s en écriture. La lecture des consignes prend 71 s au premier appel (environ 900 jetons avec le modèle de dialogue). Elle tombe à 15 à 17 s quand seule la description change, et à 0,3 s quand la description est la même, grâce au cache de préfixe de llama.cpp.
+- **Durée par proposition** : 124 à 228 s pour une chanson standard (417 à 556 jetons), 66 à 91 s pour une chanson courte.
+- **Contrôles automatiques** : **5 sur 6 passent** (version GPU : 4 sur 6). Seul échec : « trop de vers longs ».
+- **Qualité, à la lecture** :
+  - français comparable à la version GPU ; prénoms et détails repris (Monique, tartes, rock, petits-enfants ; Léo, T-Rex, camions de pompiers, doudou lapin) ;
+  - refrains répétés mot pour mot ;
+  - rimes faibles, comme sur GPU ;
+  - une erreur factuelle (« vingt-sept automnes » pour 70 ans) et un mot déformé (« défait'ère »). La version GPU a aussi ses maladresses.
+- **Temps attendu d'une demande** : environ 5 à 7 min, du clic aux paroles prêtes. Sur GPU, il faut 5 min **plus** l'attente d'une T4 (0 à 5 h mesurées, B5).
 
 ## Caches de poids (sessions sans GPU, hors quota GPU)
 

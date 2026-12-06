@@ -36,6 +36,12 @@ ALLOWED_ORIGINS = "https://jonathan8520.github.io,http://localhost:8080"
 PIPELINE_REPO = "Jonathan8520/vocalia"
 WEIGHTS_SONG = "vocalia-poids-chanson"
 WEIGHTS_LYRICS = "vocalia-poids-paroles"
+# Paroles écrites sur CPU (D20) : session Kaggle sans GPU, qui démarre sans attendre une T4 (docs/BLOCKERS.md, B5).
+# Ministral 3 8B en GGUF Q4_K_M (llama.cpp), poids dans WEIGHTS_LYRICS_CPU. "0" : retour aux paroles sur GPU.
+# MAX_RUNNING_CPU : sessions CPU simultanées (file à part de MAX_RUNNING, qui compte les sessions GPU).
+LYRICS_CPU = "1"
+WEIGHTS_LYRICS_CPU = "vocalia-poids-paroles-gguf"
+MAX_RUNNING_CPU = "2"
 # Clip en deux notebooks (CLIP_PHASES = "2") : phase 1 « images » (WEIGHTS_CLIP1), puis phase 2 « animation »
 # (WEIGHTS_CLIP2 + sortie de la phase 1). CLIP_PHASES = "1" : un seul notebook qui enchaîne tout (WEIGHTS_CLIP).
 # Une liste de phase vide retombe sur WEIGHTS_CLIP. vocalia-poids-clip-outils (Whisper, beat_this, RIFE) reste à créer.

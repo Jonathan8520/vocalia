@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clampPhrases, Engine, LANGUAGES, MIX_LANGUAGES, mixOf } from '../src/engine.js';
+import { clampPhrases, DEFAULT_ESTIMATES, Engine, isCapacityError, LANGUAGES, MIX_LANGUAGES, mixOf } from '../src/engine.js';
 import { KaggleError } from '../src/kaggle.js';
 
 class MemStore {
@@ -773,4 +773,55 @@ test('attente dans la file de Kaggle : ni « en retard » ni comptée dans la du
   assert.equal((await engine.get(s.id)).status, 'ready');
   const learned = (await engine.state()).estimates['song:standard'];
   assert.ok(learned < 900, `durée apprise ${learned} s : la file de Kaggle (3 h) n'y est pas`);
+});
+
+test('paroles sur CPU (LYRICS_CPU) : session sans GPU, poids GGUF, file à part, estimation à part', async () => {
+  const { engine, kaggle, clock } = setup({ MAX_RUNNING: '1', WEIGHTS_LYRICS: 'vocalia-poids-paroles', WEIGHTS_LYRICS_CPU: 'vocalia-poids-paroles-gguf' });
+  const onGpuSong = await engine.createSong({ description: 'Pour Lucie' }); // demandée avant le réglage : reste sur GPU
+  engine.env.LYRICS_CPU = '1';
+  const cpuSong = await engine.createSong({ description: 'Pour Paul' });
+  const state0 = await engine.state();
+  const q = (id) => state0.queue.find((e) => e.target === id);
+  assert.equal(q(cpuSong.id).totalSeconds, DEFAULT_ESTIMATES['lyrics:cpu']);
+  assert.equal(q(cpuSong.id).remainingSeconds, DEFAULT_ESTIMATES['lyrics:cpu'] + 60); // rien devant dans sa file
+  assert.equal(q(onGpuSong.id).totalSeconds, DEFAULT_ESTIMATES.lyrics);
+
+  // Toutes les sessions GPU prises : la demande GPU attend, la demande CPU part quand même.
+  kaggle.pushErrors = [new Error('SaveKernel : Maximum batch GPU session count of 2 reached')];
+  await engine.tick();
+  assert.equal(kaggle.pushes.length, 1);
+  const cp = kaggle.pushes[0];
+  assert.equal(cp.slug, cpuSong.kernel);
+  assert.equal(cp.gpu, false);
+  assert.deepEqual(cp.kernelSources, ['vocalia-poids-paroles-gguf']);
+  assert.equal(cp.timeoutSeconds, 3000);
+  assert.equal(jobOf(cp).engine, 'ministral-cpu');
+  const waiting = (await engine.state()).queue.find((e) => e.target === onGpuSong.id);
+  assert.equal(waiting.waitingCapacity, true);
+
+  // MAX_RUNNING = 1 : la session CPU en cours ne prend pas la place GPU.
+  await engine.tick();
+  assert.equal(kaggle.pushes.length, 2);
+  const gp = kaggle.pushes[1];
+  assert.equal(gp.slug, onGpuSong.kernel);
+  assert.equal(gp.gpu, true);
+  assert.deepEqual(gp.kernelSources, ['vocalia-poids-paroles']);
+  assert.equal(jobOf(gp).engine, undefined);
+
+  // Durée apprise sous sa propre clé.
+  clock.advance(500);
+  kaggle.statuses[cpuSong.kernel] = { status: 'COMPLETE' };
+  kaggle.results[`${cpuSong.kernel}/1`] = { ok: true, meta: { lyrics: '[Couplet]\nPaul', title: 'Paul' }, timings: {} };
+  await engine.tick();
+  assert.equal((await engine.get(cpuSong.id)).status, 'lyrics_ready');
+  const est = await engine.estimates();
+  assert.notEqual(est['lyrics:cpu'], DEFAULT_ESTIMATES['lyrics:cpu']);
+  assert.equal(est.lyrics, DEFAULT_ESTIMATES.lyrics);
+});
+
+test('détection « plus de place » : sessions GPU et CPU', () => {
+  assert.ok(isCapacityError(new Error('Maximum batch GPU session count of 2 reached')));
+  assert.ok(isCapacityError(new Error('Maximum batch CPU session count of 5 reached')));
+  assert.ok(isCapacityError(new Error('maximum batch session count reached')));
+  assert.ok(!isCapacityError(new Error('Notebook not found')));
 });

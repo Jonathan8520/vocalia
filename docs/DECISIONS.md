@@ -172,3 +172,25 @@ Chaque choix important : option retenue, alternatives, raison. Le plus récent e
 - **Écarté** : le LM 1.7B d'ACE-Step en mode description. Mesure (RESULTS, « M2 : LM d'ACE-Step ») : 1 proposition sur 6 passe les contrôles automatiques, contre 4 sur 6 pour Ministral ; prénoms et détails ignorés ; un mot grossier dans une chanson pour enfant.
 - **Pourquoi** : la personnalisation (prénoms, souvenirs) est le cœur du site ; un parolier qui les ignore ou qui peut écrire un mot grossier pour un enfant n'est pas utilisable, même plus rapide (10 à 30 s au lieu de 30 à 50 s).
 - **Reste à comparer** : Qwen3-8B contre Ministral pour les chansons entièrement en hébreu (bancs en attente d'une T4), et Ministral sur CPU (llama.cpp, GGUF Q4_K_M) contre Ministral sur GPU, pour éviter la file d'attente des T4 (B5).
+
+## D20. Paroles écrites sur CPU (Ministral 3 8B en GGUF, llama.cpp) (2026-12-06, B5)
+
+- **Retenu** : les demandes de paroles tournent dans une session Kaggle **sans GPU** (`LYRICS_CPU = "1"` dans `worker/wrangler.toml`).
+  - Modèle : Ministral 3 8B Instruct en GGUF Q4_K_M officiel, lancé par llama-cpp-python. Mêmes consignes et mêmes contrôles qu'avant.
+  - Poids : cache `vocalia-poids-paroles-gguf`, à la révision et avec l'empreinte épinglées.
+  - Le Worker gère deux files qui ne s'attendent pas : GPU (`MAX_RUNNING`) et CPU (`MAX_RUNNING_CPU`).
+- **Pourquoi** :
+  - Sur GPU, chaque demande de paroles attendait une T4 : jusqu'à 4 h 55 mesurées (B5). Une session CPU démarre en quelques secondes, même quand les deux places GPU sont prises.
+  - Banc `vocalia-dev-paroles-cpu` : 5 propositions sur 6 passent les contrôles (4 sur 6 sur GPU), avec une qualité comparable à la lecture, à 3,4 jetons/s. Une demande prend environ 5 à 7 min au lieu de « 5 min + l'attente d'une T4 ».
+  - Les paroles ne consomment plus de quota GPU.
+  - Une seule attente de T4 par chanson au lieu de deux : la musique.
+- **Alternatives écartées** :
+  - Garder les paroles sur GPU : attente de plusieurs heures.
+  - Q8_0 (9 Go) : environ deux fois plus lent sur ce CPU limité par la mémoire, pour un gain de qualité non mesuré.
+  - Binaire officiel de llama.cpp : la roue précompilée (AVX2) suffit, le CPU de Kaggle n'a pas d'AVX-512.
+  - Le LM d'ACE-Step : écarté (D19).
+- **Limites** :
+  - Écriture environ 3,4 fois plus lente que sur GPU : une chanson entièrement en hébreu (jusqu'à 1 800 jetons) peut prendre 9 min par proposition. Délai du Worker relevé à 50 min pour les paroles sur CPU.
+  - La quantification Q4 peut coûter un peu de qualité : à surveiller sur les vraies demandes. Revenir au GPU : `LYRICS_CPU = "0"`, puis redéployer le Worker.
+- **Non concerné** : le storyboard des clips (Ministral sur GPU, dans la phase 1 du clip, qui a de toute façon besoin d'une T4).
+

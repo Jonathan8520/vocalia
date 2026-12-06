@@ -18,6 +18,9 @@ export const FORMATS = ['16:9', '9:16'];
 // Estimations initiales (secondes), remplacées par les durées mesurées au fil des créations.
 export const DEFAULT_ESTIMATES = {
   lyrics: 300,
+  // Paroles sur CPU (LYRICS_CPU, D20) : démarrage immédiat, ~80 s de chargement, 1 à 4 min par proposition (banc
+  // vocalia-dev-paroles-cpu : 3,4 jetons/s), une réécriture de temps en temps.
+  'lyrics:cpu': 420,
   'song:courte': 480,
   'song:standard': 840, // 3 min, 2 candidates en lots successifs sur T4 (11 à 13 min attendues, à affiner par la mesure)
   // Clip, formule de départ (gardée jusqu'à deux clips mesurés) : temps fixe + temps par minute de chanson
@@ -48,7 +51,8 @@ const SHOT_RATE_MAX_S = 3600;
 const rateKey = (schedule) => `clip:par_plan:${schedule}`;
 const rateCountKey = (schedule) => `clip:mesures:${schedule}`;
 
-const TIMEOUTS = { lyrics: 1800, song: 3000, clip: 11.5 * 3600 };
+// lyrics:cpu : jusqu'à 3 propositions de 9 min en hébreu (1 800 jetons à 3,4 jetons/s) et le chargement.
+const TIMEOUTS = { lyrics: 1800, 'lyrics:cpu': 3000, song: 3000, clip: 11.5 * 3600 };
 export const MAX_DEADLINE_S = 9 * 3600; // une session de clip n'est jamais prévue au-delà de 9 h
 // Arrêt d'une session de clip : le notebook s'arrête de lui-même à deadline_s − MARGIN_S (clip.py, 20 min,
 // mesurés depuis son propre démarrage) et écrit sa sortie partielle ; Kaggle coupe à sessionTimeoutSeconds =
@@ -300,7 +304,7 @@ export class Engine {
     const byId = new Map(creations.map((c) => [c.id, c]));
     const queue = [];
     const clipsReady = this.clipsReady();
-    let ahead = 0; // paroles et chansons en attente devant (elles tournent à côté des clips : MAX_RUNNING = 2)
+    const ahead = { gpu: 0, cpu: 0 }; // paroles et chansons en attente devant, par file (elles tournent à côté des clips)
     let aheadClips = 0; // un seul clip à la fois : reste du clip en cours + clips en attente devant
     for (const j of jobs) {
       if (j.kind === 'clip') {
@@ -326,7 +330,7 @@ export class Engine {
         const elapsed = j.runningAt ? (now - j.runningAt) / 1000 + START_OVERHEAD_S : 0;
         late = elapsed > total * 1.15;
         remaining = Math.max(late ? 300 : 60, total - elapsed);
-      } else remaining = ahead + total + 60;
+      } else remaining = ahead[onGpu(j) ? 'gpu' : 'cpu'] + total + 60;
       // machine : 'running' (le calcul tourne, ou vient de finir), 'waiting' (lancé mais Kaggle ne l'a pas encore
       // démarré, ou refusé faute de place : toutes les sessions GPU du compte sont occupées), null (en file chez nous).
       const waitingCapacity = machinesBusy(j, now);
@@ -335,7 +339,7 @@ export class Engine {
         jobId: j.id, kind: j.kind, target: j.target, status: j.status, held: false, remainingSeconds: Math.round(remaining), totalSeconds: total,
         startedAt: j.startedAt || null, machine, waitingCapacity, late, phase: null, progress: null, quotaWait: false, startsAt: null,
       });
-      if (j.status === 'pending') ahead += total;
+      if (j.status === 'pending') ahead[onGpu(j) ? 'gpu' : 'cpu'] += total;
     }
     return {
       creations, queue, quota: quota || null, quotaResetAt: quotaResetAt(quota, now), estimates: est, clipsReady,
@@ -347,6 +351,11 @@ export class Engine {
   // sont gardées dans la file sans lancer de session GPU ; elles partent seules quand CLIPS_READY vaut 1.
   clipsReady() {
     return this.env.CLIPS_READY === '1';
+  }
+
+  // Paroles écrites sur CPU (Ministral quantifié, llama.cpp ; D20) : LYRICS_CPU = "1". Sinon sur GPU (T4).
+  lyricsOnCpu() {
+    return String(this.env.LYRICS_CPU || '').trim() === '1';
   }
 
   // Deux notebooks par clip (phase 1 « images », phase 2 « animation ») ; CLIP_PHASES = "1" : un seul (repli).
@@ -740,9 +749,13 @@ export class Engine {
   // (1,25 × reste + 2 h de réserve) ; opts.needS : durée prévue de cette session pour le garde-fou (sinon le reste
   // du clip) ; opts.createdAt : place dans la file (une phase 2 ou une suite garde la place du clip).
   async enqueue(kind, creation, params, kernelSources = [], opts = {}) {
+    // Paroles sur CPU (LYRICS_CPU = "1", D20) : session Kaggle sans GPU, qui démarre sans attendre une T4 (B5). Fixé
+    // à la demande : changer le réglage ne déplace pas une demande déjà en file.
+    const gpu = !(kind === 'lyrics' && this.lyricsOnCpu());
+    if (!gpu) params = { ...params, engine: 'ministral-cpu' };
     const job = {
       id: newId(12), kind, target: creation.id, status: 'pending', createdAt: opts.createdAt || this.now(), startedAt: null, runningAt: null,
-      finishedAt: null, slug: opts.slug || creation.kernel, version: null, params, kernelSources, attempts: 0, lastStatus: null, error: null,
+      finishedAt: null, slug: opts.slug || creation.kernel, version: null, params, kernelSources, attempts: 0, lastStatus: null, error: null, gpu,
       variant: params.duration || creation.duration || creation.request?.duration || 'standard', guard: !!opts.guard,
       needS: opts.needS > 0 ? Math.round(opts.needS) : null,
     };
@@ -783,7 +796,7 @@ export class Engine {
 
   weightSources(job) {
     const list = (key) => String(this.env[key] || '').split(',').map((s) => s.trim()).filter(Boolean);
-    if (job.kind !== 'clip') return list({ lyrics: 'WEIGHTS_LYRICS', song: 'WEIGHTS_SONG' }[job.kind]);
+    if (job.kind !== 'clip') return list({ lyrics: onGpu(job) ? 'WEIGHTS_LYRICS' : 'WEIGHTS_LYRICS_CPU', song: 'WEIGHTS_SONG' }[job.kind]);
     const phase = job.params && job.params.phase;
     const own = phase === 1 ? list('WEIGHTS_CLIP1') : phase === 2 ? list('WEIGHTS_CLIP2') : [];
     return own.length ? own : list('WEIGHTS_CLIP');
@@ -840,12 +853,16 @@ export class Engine {
         log.push(`jamais démarré ${job.id}`);
       }
     }
-    // Lancement des jobs en attente selon la capacité (Kaggle : 2 sessions batch simultanées au plus).
+    // Lancement des jobs en attente selon la capacité : deux files, GPU (Kaggle : 2 sessions GPU batch simultanées au
+    // plus, MAX_RUNNING) et CPU (paroles, MAX_RUNNING_CPU), qui ne s'attendent pas l'une l'autre.
     const fresh = await this.activeJobs();
     let running = fresh.filter((j) => j.status === 'running');
-    const maxRunning = parseInt(this.env.MAX_RUNNING || '2', 10);
+    const max = { gpu: parseInt(this.env.MAX_RUNNING || '2', 10), cpu: parseInt(this.env.MAX_RUNNING_CPU || '2', 10) };
+    const full = { gpu: false, cpu: false }; // file pleine pour ce passage (refus de Kaggle faute de place)
+    const lane = (j) => (onGpu(j) ? 'gpu' : 'cpu');
     for (let job of fresh.filter((j) => j.status === 'pending')) {
-      if (running.length >= maxRunning) break;
+      const l = lane(job);
+      if (full[l] || running.filter((j) => lane(j) === l).length >= max[l]) continue;
       if (job.kind === 'clip') {
         if (!this.clipsReady() || running.some((j) => j.kind === 'clip')) continue;
         if (!job.params.contract) job = await this.upgradeClipJob(job); // demande enregistrée avant le contrat 2
@@ -863,6 +880,7 @@ export class Engine {
           slug: job.slug,
           title: job.slug.replace(/-/g, ' '),
           code: await this.kernelCode(job.params, job),
+          gpu: onGpu(job),
           kernelSources: uniq([...this.weightSources(job), ...(job.kernelSources || [])]),
           timeoutSeconds: pushTimeout(job),
         });
@@ -892,7 +910,8 @@ export class Engine {
           cur.error = message.slice(0, 500);
           await this.store.put(`j:${cur.id}`, cur);
           log.push(`machine occupée ${cur.id} : ${message}`);
-          break;
+          full[l] = true; // les demandes suivantes de cette file attendent aussi ; l'autre file continue
+          continue;
         }
         cur.attempts = (cur.attempts || 0) + 1;
         cur.waitingCapacity = false;
@@ -1396,8 +1415,9 @@ const clipDurationS = (params) => (params && Number(params.songDurationS)) || (p
 const audioSources = (params) => (params.audio && params.audio.kind === 'kernel' && params.audio.kernel ? [params.audio.kernel] : []);
 const uniq = (list) => [...new Set(list.filter(Boolean))];
 const countOf = (v) => (Array.isArray(v) ? v.length : Number.isInteger(v) && v >= 0 ? v : null);
-const runLimitS = (job) => (job.kind === 'clip' ? Number(job.params && job.params.deadline_s) || TIMEOUTS.clip : TIMEOUTS[job.kind]);
-const pushTimeout = (job) => (job.kind === 'clip' ? Math.min(TIMEOUTS.clip, runLimitS(job) + KAGGLE_TIMEOUT_MARGIN_S) : TIMEOUTS[job.kind]);
+const timeoutKey = (job) => (job.kind === 'lyrics' && !onGpu(job) ? 'lyrics:cpu' : job.kind);
+const runLimitS = (job) => (job.kind === 'clip' ? Number(job.params && job.params.deadline_s) || TIMEOUTS.clip : TIMEOUTS[timeoutKey(job)]);
+const pushTimeout = (job) => (job.kind === 'clip' ? Math.min(TIMEOUTS.clip, runLimitS(job) + KAGGLE_TIMEOUT_MARGIN_S) : TIMEOUTS[timeoutKey(job)]);
 const sessionSeconds = (job, now) => Math.max(0, (now - (job.runningAt || job.startedAt || now)) / 1000);
 const isActive = (j) => j.status === 'pending' || j.status === 'running';
 // 'running' : la session tourne (ou vient de finir, résultat en lecture) ; 'waiting' : lancée, pas encore démarrée
@@ -1642,8 +1662,12 @@ export function cleanImportTitle(fileName) {
 }
 
 export function estimateKey(job) {
-  return job.kind === 'lyrics' ? 'lyrics' : `${job.kind}:${job.variant || 'standard'}`;
+  if (job.kind === 'lyrics') return onGpu(job) ? 'lyrics' : 'lyrics:cpu';
+  return `${job.kind}:${job.variant || 'standard'}`;
 }
+
+// Job sur GPU (tous, sauf les paroles demandées sur CPU ; jobs enregistrés avant D20 : sur GPU).
+export const onGpu = (job) => job.gpu !== false;
 
 export function titleFromLyrics(lyrics) {
   for (const raw of String(lyrics || '').split('\n')) {
@@ -1700,7 +1724,8 @@ export function clampPhrases(v) {
 // « Maximum batch GPU session count of 2 reached » (ou un statut 429) : la demande attend, ce n'est pas un échec.
 export function isCapacityError(e) {
   if (!e) return false;
-  return Number(e.status) === 429 || /maximum batch gpu session count/i.test(String(e.message || e));
+  // « Maximum batch GPU session count of 2 reached » (mesuré) ; la même forme est attendue pour les sessions CPU.
+  return Number(e.status) === 429 || /maximum batch (?:\w+ )?session count/i.test(String(e.message || e));
 }
 
 // Graphie du ח (son « kh ») imposée au pipeline par la variable PRON_HET : même règle que clean_het() de
