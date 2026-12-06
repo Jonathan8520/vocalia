@@ -71,16 +71,23 @@ class EssaisTest(unittest.TestCase):
         return launched, failed
 
     def test_secours_coupe_reinterpolation_en_exception(self):
+        """Réinterpolation en erreur à chaque essai : les vidéos d'origine (soupçon de coupe seul) restaient
+        utilisables ; la meilleure est gardée au dernier essai (plan en repli, jamais raté ni relancé sans fin)."""
         def cpu(src, mp4, expected, workdir, scd=False, presorted=False):
             raise ValueError("numérotation des images incomplète")
-        with tempfile.TemporaryDirectory() as tmp:
-            c = self.clip(tmp)
-            launched, failed = self.drive(c, tmp, cpu)
-        self.assertEqual(launched, [("main", 103), ("main", 103 + clip.SEED_RETRY),
-                                    ("backup", 103 + clip.SEED_BACKUP)])
-        failed.assert_called_once()
-        self.assertEqual(failed.call_args[0][0], N)
-        self.assertEqual(len(c.pending), 0)
+        with tempfile.TemporaryDirectory() as work, mock.patch.object(clip.common, "WORK", work):
+            c = self.clip(work)
+            c.done_times, c.session = [], {"shots": 0}
+            launched, failed = self.drive(c, work, cpu)
+            self.assertEqual(launched, [("main", 103), ("main", 103 + clip.SEED_RETRY),
+                                        ("backup", 103 + clip.SEED_BACKUP)])
+            failed.assert_not_called()
+            r = c.rec(N)
+            self.assertEqual((r["status"], r["accepted"], r["mode"]), ("done", True, "main"))  # 1er essai d'origine
+            self.assertTrue(os.path.isfile(os.path.join(work, r["file"])))
+            self.assertEqual(c.state["fallback"], [N])
+            self.assertEqual((len(c.pending), c.best), (0, {}))
+            self.assertEqual([p for p in os.listdir(os.path.join(work, "plans")) if p.startswith("meilleur")], [])
 
     def test_secours_coupe_reinterpolation_avec_soupcon(self):
         def cpu(src, mp4, expected, workdir, scd=False, presorted=False):
@@ -92,7 +99,7 @@ class EssaisTest(unittest.TestCase):
             self.assertEqual([m for m, _ in launched], ["main", "main", "backup"])
             failed.assert_not_called()
             r = c.rec(N)
-            self.assertEqual((r["status"], r["accepted"]), ("done", True))  # meilleur essai réinterpolé gardé
+            self.assertEqual((r["status"], r["accepted"]), ("done", True))  # meilleur essai gardé (à égalité : le 1er)
             self.assertTrue(os.path.isfile(os.path.join(work, r["file"])))
             self.assertEqual(c.state["fallback"], [N])
             self.assertEqual(len(c.pending), 0)

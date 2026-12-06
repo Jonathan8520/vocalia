@@ -19,6 +19,7 @@ Lancer : cd kaggle && python3 -m unittest discover -s tests -p "test_clip_e2e.py
 (VOCALIA_TEST_VERBOSE=1 pour garder le journal du pipeline)."""
 import base64
 import contextlib
+import copy
 import io
 import json
 import os
@@ -780,7 +781,7 @@ class UnitTest(unittest.TestCase):
             c.D, c.probe, c.servers, c.dead = D, {}, [], set()
             c.halt, c.stop_reason, c.switch = threading.Event(), None, False
             c.deadline = clip.Deadline(10200, t0=0.0, clock=lambda: now)  # arrêt interne à 9000 s
-            c.inflight = {n: {"n": n} for n in inflight}
+            c.inflight, c.best = {n: {"n": n} for n in inflight}, {}
             c.pending = deque([{"n": last, "mode": "main", "seed": 1100 + last, "rife": "rife"}])
             c.progress_drain = lambda t: None
             return c, last
@@ -805,6 +806,103 @@ class UnitTest(unittest.TestCase):
                 self.assertEqual(c.stop_reason, "echeance", (now, fb, infl))
                 self.assertEqual(c.rec(last)["status"], "todo")
                 self.assertEqual([it["n"] for it in c.pending], [last])
+
+    @staticmethod
+    def _tail_clip(plan, pending, clock, inflight=()):
+        """Clip factice en fin d'animation : tous les plans faits sauf `pending` (en file, jamais essayés) et
+        `inflight` ; échéance à 9000 s (Deadline(10200)), horloge clock[0]."""
+        D = 60.0
+        beats = [round(0.3 + i * 0.6, 4) for i in range(int((D - 0.3) / 0.6) + 1)]
+        secs = [{"label": lab, "occurrence": 1 + sum(x[0] == lab for x in plan[:i]), "s": t,
+                 "e": plan[i + 1][1] if i + 1 < len(plan) else D, "conf": 1.0, "lines": []}
+                for i, (lab, t) in enumerate(plan)]
+        pl = cuts.plan({"v": 1, "duration_s": D, "bpm": 100.0, "beats_per_bar": 4, "free_tempo": False,
+                        "beats": beats, "downbeats": beats[::4], "sections": secs, "lines": []})
+        shots, segs = pl["shots"], pl["segments"]
+        for sh in shots:
+            sh.update({"seed": 100 + sh["n"], "files": {"video": f"clip/plans/plan_{sh['n']:03d}.mp4"}})
+        st = {"v": 1, "seed": 100, "storyboard": {"segments": segs, "shots": shots}, "shots": {}, "keys": {},
+              "refs": {}, "fallback": [], "latency": [900.0] * 4, "max_share": clip.REUSE_SHARE}
+        for sh in shots:
+            if sh["segments"]:
+                st["shots"][str(sh["n"])] = {"status": "done", "file": sh["files"]["video"], "mode": "main",
+                                             "tries": [{"mode": "main", "seed": 100 + sh["n"], "pass": True}]}
+        for n in (*pending, *inflight):
+            st["shots"][str(n)] = {"status": "todo", "tries": []}
+        c = clip.Clip.__new__(clip.Clip)
+        c.lock, c.warnings, c.p, c.state = threading.RLock(), [], {"seed": 100}, st
+        c.D, c.probe, c.servers, c.dead = D, {}, [], set()
+        c.halt, c.stop_reason, c.switch = threading.Event(), None, False
+        c.deadline = clip.Deadline(10200, t0=0.0, clock=lambda: clock[0])
+        c.inflight, c.best = {n: {"n": n} for n in inflight}, {}
+        c.pending = deque({"n": n, "mode": "main", "seed": 1100 + n, "rife": "rife"} for n in pending)
+        c.progress_drain = lambda t: None
+        return c
+
+    def test_echeance_tout_ou_rien_et_suite(self):
+        """tail_reuse : si un plan en file ne peut être repris d'aucun voisin (aucun plan fait ne couvre ses
+        161 images), aucun autre n'est repris non plus (état rendu tel quel, sortie partielle) : la suite génère les
+        trois plans. Plans repris à l'échéance (« tail ») d'une session finie quand même en partiel : refaits."""
+        bridge = [("intro", 0.0), ("verse", 5.1), ("bridge", 24.3), ("verse", 43.5)]
+        with mock.patch.object(clip, "log", _quiet):
+            probe = self._tail_clip(bridge, (5, 7, 14), [7700.0])
+            self.assertTrue(probe.reassign(5, quiet=True))  # le plan 5 seul pourrait être repris...
+            probe = self._tail_clip(bridge, (5, 7, 14), [7700.0])
+            self.assertFalse(probe.reassign(7, caps=False, quiet=True))  # ... mais pas le plan 7
+            c = self._tail_clip(bridge, (5, 7, 14), [7700.0])
+            before = copy.deepcopy(c.state)
+            self.assertIsNone(c.next_item())
+            self.assertEqual(c.stop_reason, "echeance")
+            self.assertEqual(c.state, before)  # tout ou rien : aucune reprise gardée
+            self.assertEqual((c.todo_ns(), c.state["fallback"], c.warnings), ([5, 7, 14], [], []))
+
+            c = self._tail_clip(bridge, (5,), [7700.0])
+            self.assertIsNone(c.next_item())
+            self.assertIsNone(c.stop_reason)
+            self.assertEqual((c.rec(5)["status"], c.rec(5).get("tail"), c.state["fallback"]), ("fallback", True, [5]))
+            self.assertEqual([w for w in c.warnings if "raté" in w], [])  # pas « plan 5 raté » : jamais essayé
+            d = clip.Clip.__new__(clip.Clip)  # session finie en partiel malgré tout : la suite refait le plan 5
+            d.warnings, d.lock = [], threading.RLock()
+            with mock.patch.object(clip.Clip, "wpath", lambda self, rel: __file__):
+                d.adopt_previous(json.loads(json.dumps(c.state)))
+            self.assertEqual((d.rec(5)["status"], d.state["fallback"], "tail" in d.rec(5)), ("todo", [], False))
+            self.assertIn(5, d.todo_ns())
+            cuts.check_links(d.sb["segments"], d.sb["shots"])
+
+    def test_echeance_meilleur_essai_avant_reprise_relevee(self):
+        """tail_reuse suit l'ordre de next_try, attempt_failed et resolve_failed : reprise dans la part de la
+        découpe, sinon le meilleur essai déjà fait (gardé avec son soupçon), avant toute reprise relevée."""
+        chorus = [("intro", 0.0), ("verse", 5.1), ("chorus", 24.3), ("verse", 43.5)]
+        clock = [7700.0]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(clip, "log", _quiet), \
+                mock.patch.object(clip.Clip, "wpath", lambda self, rel: os.path.join(tmp, "w", rel)):
+            c = self._tail_clip(chorus, (), clock)
+            last = max(sh["n"] for sh in c.live())
+            c.rec(last).update({"status": "todo", "tries": []})
+            for k in range(7):  # part réutilisée de la découpe déjà pleine
+                c.sb["segments"][k]["reuse"] = True
+            c.tmp, c.seq, c.rife = tmp, 7, "rife"
+            c.checkpoint, c.start_ok = (lambda: None), (lambda n, backup: True)
+            c.done_times, c.session = [], {"shots": 0}
+            os.makedirs(os.path.join(tmp, "plans"))
+            mp4 = os.path.join(tmp, "plans", "essai.mp4")
+            with open(mp4, "wb") as f:
+                f.write(b"x")
+            fr = int(c.shot(last)["frames_src"]) if c.shot(last).get("frames_src") else 81
+            item = {"n": last, "mode": "main", "seed": 100 + last, "rife": "rife", "frames_src": fr, "t0": 0.0,
+                    "camera": None, "tag": "p"}
+            q = {"pass": False, "problems": [], "suspect": ["transformation progressive"],
+                 "frames": (fr - 1) * clip.INTERP + 1}
+            c.attempt_failed(item, q, mp4)  # meilleur essai gardé, reprise main+1000 en file
+            self.assertIn(last, c.best)
+            self.assertEqual([it["n"] for it in c.pending], [last])
+            clock[0] = 8200.0  # porte fermée
+            self.assertIsNone(c.next_item())
+            self.assertIsNone(c.stop_reason)
+            r = c.rec(last)
+            self.assertEqual((r["status"], r["accepted"], c.shot(last).get("dropped")), ("done", True, None))
+            self.assertEqual((c.state["fallback"], c.best), ([last], {}))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "w", r["file"])))
 
     def test_job_ok_suit_partial(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(common, "WORK", tmp):
@@ -1062,7 +1160,7 @@ class UnitTest(unittest.TestCase):
                 paths.append(p)
             random.Random(3).shuffle(paths)  # ordre de la liste quelconque : seuls les numéros comptent
             c = clip.Clip.__new__(clip.Clip)
-            c.tmp, c.probe, c.lock, c.stage_times = tmp, {"missing": []}, threading.RLock(), {}
+            c.tmp, c.probe, c.lock, c.stage_times, c.best, c.seq = tmp, {"missing": []}, threading.RLock(), {}, {}, 0
             c.state = {"shots": {}}
             done, failed = [], []
             c.shot_done = lambda it, mp4, q, accepted=False: done.append((it, q, os.path.isfile(mp4)))

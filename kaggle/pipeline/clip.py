@@ -784,6 +784,8 @@ class Clip:
         if "storyboard" not in st:
             return
         redo = {int(n) for n, r in st["shots"].items() if r.get("status") == "failed"}
+        # plans repris à l'échéance (tail_reuse) d'une session finie en sortie partielle : jamais essayés, refaits
+        redo |= {int(n) for n, r in st["shots"].items() if r.get("tail") and r.get("status") == "fallback"}
         if err.get("kind") == "fallback":
             redo |= {int(n) for n in st.get("fallback") or []}
         for n in sorted(redo):
@@ -797,6 +799,7 @@ class Clip:
             r.update({"status": "todo", "tries": [], "accepted": False,
                       "seed_shift": int(r.get("seed_shift") or 0) + SEED_RESET})
             r.pop("file", None)
+            r.pop("tail", None)
             sh = self.shot(n)
             sh["status"] = "todo"
             st["fallback"] = [x for x in st.get("fallback") or [] if x != n]
@@ -1336,7 +1339,7 @@ class Clip:
         T+823 s…), et la médiane des écarts voisins vaudrait 57 s un plan sur deux."""
         k = max(1, len(self.live_servers()))
         t = self.done_times[-(8 + k):]
-        if len(t) >= k + 2:
+        if len(t) >= max(3, k + 1):
             return max(1.0, statistics.median((b - a) / k for a, b in zip(t, t[k:])))
         lat = self.state.get("latency") or []
         return max(1.0, statistics.median(lat[-8:]) / max(1, len(self.live_servers()))) if lat else self.shot_rate()
@@ -1457,16 +1460,38 @@ class Clip:
         maybe_degrade ne convertit jamais, ou la reprise d'un essai raté), reprennent un plan voisin comme dans
         resolve_failed, pour monter le clip dans cette session au lieu d'une sortie partielle. Seulement s'il reste
         le temps du montage et si les plans en repli restent sous FALLBACK_MAX même si les plans en cours y finissent
-        tous (sinon ClipError plus tard, alors qu'une sortie partielle se reprend). Vrai si tous sont repris."""
+        tous (sinon ClipError plus tard, alors qu'une sortie partielle se reprend). Vrai si tous sont repris.
+        Même ordre que next_try, attempt_failed et resolve_failed : reprise dans la part de la découpe, sinon le
+        meilleur essai déjà fait (self.best), sinon reprise relevée, puis sans plafonds. Tout ou rien : si un plan ne
+        peut pas être repris, l'état est rendu tel quel (sortie partielle, la suite génère ces plans). Les plans repris
+        sont marqués « tail » : si la session finit quand même en sortie partielle, la suite les refait."""
         ns = sorted({it["n"] for it in self.pending if not self.skip(it["n"])})
         total = len(self.live()) + sum(1 for n in self.state["fallback"] if self.shot(n).get("dropped"))
         if not ns or self.deadline.left() < self.post_estimate() or \
                 len(set(self.state["fallback"]) | set(ns) | set(self.inflight)) > FALLBACK_MAX * max(1, total):
             return False
+        snap = copy.deepcopy(self.state)
+        moved, accept = [], []
         for n in ns:
-            if not (self.reassign(n, max_share=REUSE_SHARE_LONG) or self.reassign(n, caps=False)):
+            if self.reassign(n, quiet=True):
+                moved.append(n)
+            elif n in self.best:
+                accept.append(n)
+            elif self.reassign(n, max_share=REUSE_SHARE_LONG, quiet=True) or self.reassign(n, caps=False, quiet=True):
+                moved.append(n)
+            else:
+                self.state.clear()  # en place : self.sb et les autres lecteurs suivent l'état rendu
+                self.state.update(snap)
                 return False
+        for n in moved:
+            self.rec(n)["tail"] = True
+            with contextlib.suppress(OSError):
+                os.remove((self.best.pop(n, None) or {}).get("path") or "")
             self.warn(f"échéance : plan {n} pas lancé, créneaux repris d'un plan voisin")
+        for n in accept:
+            b = self.best.pop(n)
+            self.warn(f"échéance : plan {n} gardé avec un soupçon : {'; '.join(b['q'].get('suspect') or [])[:200]}")
+            self.shot_done(b["item"], b["path"], b["q"], accepted=True)
         return True
 
     def requeue(self, item):
@@ -1687,9 +1712,9 @@ class Clip:
                     (len(src) - 1) * INTERP + 1 == expected:
                 with self.lock:
                     self.rec(item["n"])["tries"].append(self.try_record(item, q))
+                    # l'original (soupçon de coupe seul) reste utilisable : gardé si la réinterpolation échoue
+                    self.keep_best(item["n"], item, q, mp4, expected)
                 log(f"Plan {item['n']} : coupe dans le plan, réinterpolation sur CPU avec détection de scène")
-                with contextlib.suppress(OSError):
-                    os.remove(mp4)
                 # base_mode : mode de l'essai Wan d'origine, pour la décision (un secours coupé reste un secours)
                 item = dict(item, mode="reinterp", rife=None, base_mode=item.get("base_mode", item["mode"]))
                 mp4 = os.path.join(self.tmp, "plans", f"{item['tag']}_r.mp4")
@@ -1737,6 +1762,10 @@ class Clip:
             sh = self.shot(n)
             sh["status"], sh["qa"] = "done", rec["qa"]
             self.inflight.pop(n, None)
+            old = self.best.pop(n, None)  # essai gardé en réserve, inutile une fois le plan fait
+            if old and old["path"] != mp4:
+                with contextlib.suppress(OSError):
+                    os.remove(old["path"])
             self.state["latency"] = (self.state.get("latency") or [])[-30:] + [round(now - item["t0"], 1)]
             self.done_times.append(now)
             self.session["shots"] += 1
@@ -1827,7 +1856,7 @@ class Clip:
             raise RuntimeError(f"plan(s) {left[:8]} raté(s), aucun plan voisin ne peut les remplacer")
         self.save_state()
 
-    def reassign(self, n, max_share=None, caps=True):
+    def reassign(self, n, max_share=None, caps=True, quiet=False):
         """Repli 2.8, point 3 : chaque créneau du plan raté reprend un plan déjà fait (même section de préférence),
         variation miroir ou recadrage, fenêtre de fin, dans les plafonds de 2.3 (3 utilisations, 20 s d'écart,
         part réutilisée max_share, par défaut celle de la découpe). caps False : dernier recours, sans plafond
@@ -1877,7 +1906,8 @@ class Clip:
         if n not in self.state["fallback"]:
             self.state["fallback"].append(n)
         log(f"Plan {n} remplacé par la reprise d'un plan voisin{'' if caps else ' (sans plafonds)'}")
-        self.warn(f"plan {n} raté : créneaux repris d'un plan voisin")
+        if not quiet:  # tail_reuse : le plan n'a pas raté, il a son propre avertissement
+            self.warn(f"plan {n} raté : créneaux repris d'un plan voisin")
         self.check_fallback()
         return True
 
